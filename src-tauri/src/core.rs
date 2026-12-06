@@ -162,6 +162,15 @@ impl CoreManager {
         // Ensure any previous session is stopped first without blocking tokio worker
         self.stop_async(None).await;
 
+        if !is_port_available(settings.local_port) {
+            let suggested = suggest_free_port(settings.local_port);
+            logs.push(format!(
+                "[Core] Ошибка: локальный порт {} уже занят другой программой (рекомендуемый: {suggested})",
+                settings.local_port
+            ));
+            return Err(format!("PORT_IN_USE:{}:{suggested}", settings.local_port));
+        }
+
         let base_bin = resolve_singbox_binary(app)?;
         let exec_bin = if settings.capture_mode == "tun" {
             let app_clone = app.clone();
@@ -490,6 +499,20 @@ async fn stream_clash_traffic(
 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+fn is_port_available(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn suggest_free_port(current: u16) -> u16 {
+    let next = current.saturating_add(1).max(1024);
+    for candidate in [next, 10809, 20808, 10810] {
+        if candidate != current && is_port_available(candidate) {
+            return candidate;
+        }
+    }
+    pick_free_port().unwrap_or(20808)
 }
 
 fn pick_free_port() -> Option<u16> {

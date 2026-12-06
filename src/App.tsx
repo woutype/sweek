@@ -8,7 +8,8 @@ import {
   TabId,
   UpdateProgress,
 } from "./types";
-import { CloseIcon } from "./components/Icons";
+import { AnimatedModal } from "./components/AnimatedModal";
+import { CloseIcon, SettingsIcon } from "./components/Icons";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
@@ -87,8 +88,23 @@ export function App() {
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
 
   const [toast, setToast] = useState<{ text: string; closing: boolean } | null>(null);
+  const [portConflict, setPortConflict] = useState<{ port: number; suggested: number } | null>(
+    null
+  );
   const toastTimerRef = useRef<number | null>(null);
   const toastCloseTimerRef = useRef<number | null>(null);
+
+  const handleCoreStartError = (err: unknown) => {
+    const msg = String(err);
+    if (msg.startsWith("PORT_IN_USE:")) {
+      const parts = msg.split(":");
+      const port = Number(parts[1]) || 10808;
+      const suggested = Number(parts[2]) || 10809;
+      setPortConflict({ port, suggested });
+      return;
+    }
+    showToast(msg);
+  };
 
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [compactMode, setCompactMode] = useState(false);
@@ -362,7 +378,7 @@ export function App() {
     reloadCoreTimerRef.current = window.setTimeout(() => {
       void startCore(activeProxy, data.settings).catch((err) => {
         setConnectionState("disconnected");
-        showToast(String(err));
+        handleCoreStartError(err);
       });
     }, 350);
 
@@ -477,7 +493,7 @@ export function App() {
       setConnectionState("connected");
     } catch (err) {
       setConnectionState("disconnected");
-      showToast(String(err));
+      handleCoreStartError(err);
     }
   };
 
@@ -754,6 +770,90 @@ export function App() {
             )}
           </div>
         )}
+
+        {/* Port conflict instruction modal */}
+        <AnimatedModal
+          open={portConflict !== null}
+          onClose={() => setPortConflict(null)}
+          maxWidthClass="max-w-[440px]"
+        >
+          {(requestClose) =>
+            portConflict && (
+              <div className="p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-[16px] font-bold text-[var(--text-primary)]">
+                      Порт {portConflict.port} уже занят
+                    </h3>
+                    <p className="text-[12.5px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      Другая программа (например, v2rayN, Nekoray или другой прокси-клиент) уже
+                      использует локальный порт{" "}
+                      <span className="font-mono font-semibold text-[var(--text-primary)]">
+                        {portConflict.port}
+                      </span>
+                      .
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={requestClose}
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                  >
+                    <CloseIcon className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-black/20 border border-[var(--border-glass)] p-3.5 space-y-2 text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    Как исправить за 10 секунд:
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1">
+                    <li>
+                      Откройте раздел{" "}
+                      <span className="font-semibold text-[var(--text-primary)]">Настройки</span>{" "}
+                      (кнопка ниже).
+                    </li>
+                    <li>
+                      В блоке{" "}
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Сеть → Локальный порт
+                      </span>{" "}
+                      замените{" "}
+                      <span className="font-mono text-rose-400">{portConflict.port}</span> на{" "}
+                      <span className="font-mono font-semibold text-emerald-400">
+                        {portConflict.suggested}
+                      </span>{" "}
+                      (или любой свободный от 1024 до 65535).
+                    </li>
+                    <li>Вернитесь на главную и нажмите «Подключить».</li>
+                  </ol>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={requestClose}
+                    className="btn-tactile py-2.5 px-4 rounded-xl text-[12.5px] font-semibold bg-white/[0.06] hover:bg-white/[0.1] border border-[var(--border-glass)] text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Закрыть
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestClose();
+                      if (compactMode) handleToggleCompactMode();
+                      setActiveTab("settings");
+                    }}
+                    className="btn-tactile py-2.5 px-4 rounded-xl text-[12.5px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-white shadow-lg shadow-violet-600/25 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <SettingsIcon className="w-4 h-4" />
+                    Перейти в Настройки
+                  </button>
+                </div>
+              </div>
+            )
+          }
+        </AnimatedModal>
 
         {/* Animated error / status Toast */}
         {toast && (
