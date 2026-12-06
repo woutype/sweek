@@ -373,7 +373,7 @@ fn hide_to_tray(app: AppHandle, keep_alive: State<KeepAliveInTray>) {
     keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
     if let Some(window) = app.get_webview_window("main") {
         persist_current_window_bounds(&window, true);
-        let _ = window.close();
+        let _ = window.hide();
     }
 }
 

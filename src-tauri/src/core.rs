@@ -431,60 +431,64 @@ async fn stream_clash_traffic(
         return;
     };
 
-    let mut resp_opt = None;
-    for _ in 0..6 {
+    while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut resp_opt = None;
+        for _ in 0..6 {
+            if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(r) = client.get(&url).send().await {
+                resp_opt = Some(r);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+
+        if let Some(mut resp) = resp_opt {
+            let mut line_buf = String::new();
+            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                match resp.chunk().await {
+                    Ok(Some(bytes)) => {
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            line_buf.push_str(text);
+                            while let Some(pos) = line_buf.find('\n') {
+                                let line = line_buf[..pos].trim();
+                                if !line.is_empty() {
+                                    if let Ok(sample) = serde_json::from_str::<TrafficPayload>(line) {
+                                        let _ = app.emit("core-traffic", sample);
+                                    }
+                                }
+                                line_buf.drain(..=pos);
+                            }
+                            if line_buf.len() > 16 * 1024 {
+                                line_buf.clear();
+                            }
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+
         if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        if let Ok(r) = client.get(&url).send().await {
-            resp_opt = Some(r);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(120)).await;
-    }
 
-    let Some(mut resp) = resp_opt else {
-        if !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        // Only stop & notify UI if sing-box actually exited; otherwise wait briefly and reconnect.
+        let still_running = app
+            .try_state::<CoreManager>()
+            .map(|cm| cm.status().is_some())
+            .unwrap_or(false);
+
+        if !still_running {
             if let Some(cm) = app.try_state::<CoreManager>() {
                 cm.stop_async(app.try_state::<LogState>().as_deref()).await;
                 let _ = app.emit("core-stopped", ());
             }
+            return;
         }
-        return;
-    };
 
-    let mut line_buf = String::new();
-
-    while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-        match resp.chunk().await {
-            Ok(Some(bytes)) => {
-                if let Ok(text) = std::str::from_utf8(&bytes) {
-                    line_buf.push_str(text);
-                    while let Some(pos) = line_buf.find('\n') {
-                        let line = line_buf[..pos].trim();
-                        if !line.is_empty() {
-                            if let Ok(sample) = serde_json::from_str::<TrafficPayload>(line) {
-                                let _ = app.emit("core-traffic", sample);
-                            }
-                        }
-                        line_buf.drain(..=pos);
-                    }
-                    // Guard against unbounded buffer growth if stream has no newlines
-                    if line_buf.len() > 16 * 1024 {
-                        line_buf.clear();
-                    }
-                }
-            }
-            _ => break,
-        }
-    }
-
-    // If stream ended while we didn't ask to stop, clean up and notify UI that core exited
-    if !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(cm) = app.try_state::<CoreManager>() {
-            cm.stop_async(app.try_state::<LogState>().as_deref()).await;
-            let _ = app.emit("core-stopped", ());
-        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
