@@ -1,0 +1,797 @@
+use crate::LogState;
+use crate::models::{AppSettings, ProxyItem};
+use crate::storage;
+use crate::sysproxy;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficPayload {
+    pub up: u64,
+    pub down: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionEntry {
+    pub id: String,
+    pub host: String,
+    pub port: String,
+    pub network: String,
+    pub inbound_type: String,
+    pub chains: Vec<String>,
+    pub process: String,
+    pub upload: u64,
+    pub download: u64,
+    pub start: String,
+}
+
+struct RunningCore {
+    child: Child,
+    system_proxy_enabled: bool,
+    clash_api_port: u16,
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+pub struct CoreManager {
+    inner: Mutex<Option<RunningCore>>,
+}
+
+impl CoreManager {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+        }
+    }
+
+    pub fn clash_port(&self) -> Option<u16> {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(core) = guard.as_mut() {
+                if let Ok(None) = core.child.try_wait() {
+                    return Some(core.clash_api_port);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.clash_port().is_some()
+    }
+
+    /// Stops sing-box and resets OS System Proxy cleanly.
+    pub fn stop(&self, logs: Option<&LogState>) {
+        let mut to_stop = None;
+        if let Ok(mut guard) = self.inner.lock() {
+            to_stop = guard.take();
+        }
+
+        if let Some(mut running) = to_stop {
+            running
+                .stop_flag
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            if running.system_proxy_enabled {
+                sysproxy::disable_system_proxy();
+            }
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+            if let Some(l) = logs {
+                l.push("[Core] Ядро sing-box остановлено, системные настройки очищены");
+            }
+        } else {
+            // Defensive cleanup in case System Proxy was left enabled
+            sysproxy::disable_system_proxy();
+        }
+    }
+
+    /// Starts sing-box with the selected SOCKS5 proxy and settings.
+    pub async fn start(
+        &self,
+        app: &AppHandle,
+        proxy: &ProxyItem,
+        settings: &AppSettings,
+        logs: &LogState,
+    ) -> Result<(), String> {
+        // Ensure any previous session is stopped first
+        self.stop(None);
+
+        let base_bin = resolve_singbox_binary(app)?;
+        let exec_bin = if settings.capture_mode == "tun" {
+            prepare_tun_binary(&base_bin, logs)?
+        } else {
+            base_bin
+        };
+
+        let clash_api_port = pick_free_port().unwrap_or(19091);
+        let config_json = build_singbox_config(proxy, settings, clash_api_port);
+        let config_path = runtime_config_path()?;
+
+        let serialized = serde_json::to_string_pretty(&config_json)
+            .map_err(|e| format!("Ошибка генерации конфига: {e}"))?;
+        fs::write(&config_path, serialized)
+            .map_err(|e| format!("Не удалось записать конфиг sing-box: {e}"))?;
+
+        logs.push(format!(
+            "[Core] Запуск sing-box ({}) -> {}:{} (режим: {}/{})",
+            exec_bin.display(),
+            proxy.host,
+            proxy.port,
+            settings.capture_mode,
+            settings.routing_mode
+        ));
+
+        let mut cmd = Command::new(&exec_bin);
+        cmd.args(["run", "-c"])
+            .arg(&config_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить sing-box: {e}"))?;
+
+        // Forward stderr & stdout lines into Sweek's kernel log buffer
+        if let Some(stderr) = child.stderr.take() {
+            let app_clone = app.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ls) = app_clone.try_state::<LogState>() {
+                        ls.push(format!("[sing-box] {line}"));
+                    }
+                }
+            });
+        }
+        if let Some(stdout) = child.stdout.take() {
+            let app_clone = app.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ls) = app_clone.try_state::<LogState>() {
+                        ls.push(format!("[sing-box] {line}"));
+                    }
+                }
+            });
+        }
+
+        // Wait up to ~1.2s for local mixed port to come up (or catch immediate exit)
+        let addr = format!("127.0.0.1:{}", settings.local_port);
+        let mut ready = false;
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(Some(status)) = child.try_wait() {
+                let hint = if settings.capture_mode == "tun" {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "Для режима TUN на Windows запустите Sweek от имени администратора или переключите перехват на System Proxy."
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        "Не удалось поднять интерфейс TUN (проверьте права администратора или переключитесь на System Proxy)."
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                    {
+                        "Не удалось поднять TUN."
+                    }
+                } else {
+                    "Проверьте свободен ли локальный порт в Настройках и откройте Логи ядра."
+                };
+                return Err(format!("sing-box завершился с кодом {status}. {hint}"));
+            }
+            if TcpStream::connect_timeout(
+                &addr.parse().unwrap(),
+                Duration::from_millis(80),
+            )
+            .is_ok()
+            {
+                ready = true;
+                break;
+            }
+        }
+
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "Локальный порт {} не ответил вовремя. Проверьте Логи ядра.",
+                settings.local_port
+            ));
+        }
+
+        // Enable OS System Proxy if selected
+        let mut sys_proxy_on = false;
+        if settings.capture_mode == "system_proxy" {
+            if let Err(e) = sysproxy::enable_system_proxy(settings.local_port, settings.lan_bypass) {
+                logs.push(format!("[SysProxy] Предупреждение: {e}"));
+            } else {
+                sys_proxy_on = true;
+                logs.push(format!(
+                    "[SysProxy] Системный прокси включён на 127.0.0.1:{}",
+                    settings.local_port
+                ));
+            }
+        } else {
+            logs.push("[TUN] Виртуальный сетевой интерфейс sweek0 активен".to_string());
+        }
+
+        let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag_clone = stop_flag.clone();
+
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = Some(RunningCore {
+                child,
+                system_proxy_enabled: sys_proxy_on,
+                clash_api_port,
+                stop_flag,
+            });
+        }
+
+        // Spawn live Clash API traffic reader (`GET /traffic` streams JSON lines every 1s)
+        let app_handle = app.clone();
+        tokio::spawn(async move {
+            stream_clash_traffic(app_handle, clash_api_port, stop_flag_clone).await;
+        });
+
+        Ok(())
+    }
+}
+
+pub async fn fetch_connections(clash_port: u16) -> Vec<ConnectionEntry> {
+    let url = format!("http://127.0.0.1:{clash_port}/connections");
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    let Ok(json) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+
+    let Some(arr) = json.get("connections").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    arr.iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.to_string();
+            let meta = item.get("metadata")?;
+            let host_str = meta
+                .get("host")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| meta.get("destinationIP").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string();
+            if host_str.is_empty() {
+                return None;
+            }
+            let port = meta
+                .get("destinationPort")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let network = meta
+                .get("network")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tcp")
+                .to_string();
+            let inbound_type = meta
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let process = meta
+                .get("processPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let chains = item
+                .get("chains")
+                .and_then(|v| v.as_array())
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let upload = item.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
+            let download = item.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
+            let start = item
+                .get("start")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            Some(ConnectionEntry {
+                id,
+                host: host_str,
+                port,
+                network,
+                inbound_type,
+                chains,
+                process,
+                upload,
+                download,
+                start,
+            })
+        })
+        .collect()
+}
+
+pub async fn close_all_connections(clash_port: u16) {
+    let url = format!("http://127.0.0.1:{clash_port}/connections");
+    if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+    {
+        let _ = client.delete(&url).send().await;
+    }
+}
+
+async fn stream_clash_traffic(
+    app: AppHandle,
+    clash_port: u16,
+    stop_flag: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let url = format!("http://127.0.0.1:{clash_port}/traffic");
+    let Ok(client) = reqwest::Client::builder().no_proxy().build() else {
+        return;
+    };
+
+    let Ok(mut resp) = client.get(&url).send().await else {
+        return;
+    };
+
+    while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        match resp.chunk().await {
+            Ok(Some(bytes)) => {
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    for line in text.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(sample) = serde_json::from_str::<TrafficPayload>(trimmed) {
+                            let _ = app.emit("core-traffic", sample);
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    // If stream ended while we didn't ask to stop, notify UI that core exited
+    if !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(cm) = app.try_state::<CoreManager>() {
+            if !cm.is_running() {
+                cm.stop(app.try_state::<LogState>().as_deref());
+                let _ = app.emit("core-stopped", ());
+            }
+        }
+    }
+}
+
+fn pick_free_port() -> Option<u16> {
+    TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+}
+
+fn runtime_config_path() -> Result<PathBuf, String> {
+    let data_file = storage::data_file_path();
+    let dir = data_file
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать рабочую папку: {e}"))?;
+    Ok(dir.join("runtime-singbox.json"))
+}
+
+/// Resolves bundled sing-box binary across dev, portable, AppImage, deb, and Windows builds.
+fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    let names = [
+        "sing-box.exe",
+        "sing-box-x86_64-pc-windows-msvc.exe",
+        "sing-box-x86_64-pc-windows-gnu.exe",
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let names = ["sing-box", "sing-box-x86_64-unknown-linux-gnu"];
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for name in names {
+                candidates.push(exe_dir.join(name));
+                candidates.push(exe_dir.join("binaries").join(name));
+            }
+        }
+    }
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for name in names {
+            candidates.push(res_dir.join(name));
+            candidates.push(res_dir.join("binaries").join(name));
+        }
+    }
+
+    // Development workspace fallback (`src-tauri/binaries/...`)
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+    for name in names {
+        candidates.push(manifest_dir.join(name));
+    }
+
+    for path in candidates {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+
+    Err("Встроенное ядро sing-box не найдено в пакете приложения".to_string())
+}
+
+/// On Linux, TUN creation requires CAP_NET_ADMIN.
+/// Copies sing-box to Sweek's local data dir and grants `cap_net_admin,cap_net_raw,cap_net_bind_service+ep`
+/// via `pkexec setcap` ONCE so Sweek can start/stop TUN cleanly without repeated password prompts.
+fn prepare_tun_binary(base_bin: &Path, logs: &LogState) -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        // If already running as root, base_bin can create TUN directly
+        if is_linux_root() {
+            return Ok(base_bin.to_path_buf());
+        }
+
+        let data_dir = storage::data_file_path()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let bin_dir = data_dir.join("bin");
+        fs::create_dir_all(&bin_dir)
+            .map_err(|e| format!("Не удалось создать папку bin для TUN: {e}"))?;
+        let local_bin = bin_dir.join("sing-box");
+
+        let need_copy = match (fs::metadata(base_bin), fs::metadata(&local_bin)) {
+            (Ok(src_m), Ok(dst_m)) => src_m.len() != dst_m.len(),
+            _ => true,
+        };
+
+        if need_copy {
+            fs::copy(base_bin, &local_bin)
+                .map_err(|e| format!("Не удалось подготовить ядро для TUN: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&local_bin) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = fs::set_permissions(&local_bin, perms);
+                }
+            }
+        }
+
+        let polkit_marker = bin_dir.join(".tun_polkit_v1");
+        let needs_polkit = Path::new("/etc/polkit-1").exists() && !polkit_marker.exists();
+
+        if has_linux_net_admin_cap(&local_bin) && !needs_polkit {
+            return Ok(local_bin);
+        }
+
+        logs.push(
+            "[TUN] Запрос прав администратора (pkexec) для однократной настройки TUN и маршрутов..."
+                .to_string(),
+        );
+
+        let setcap_bin = if Path::new("/usr/sbin/setcap").exists() {
+            "/usr/sbin/setcap"
+        } else if Path::new("/sbin/setcap").exists() {
+            "/sbin/setcap"
+        } else {
+            "setcap"
+        };
+
+        let setup_script = r#"
+"$1" cap_net_admin,cap_net_raw,cap_net_bind_service=+ep "$2" || exit 1
+if [ -d /etc/polkit-1/rules.d ]; then
+  cat <<'EOF' > /etc/polkit-1/rules.d/50-sweek-tun.rules
+/* Allow active local sessions to configure TUN DNS and default route for Sweek */
+polkit.addRule(function(action, subject) {
+    if ((action.id.indexOf("org.freedesktop.resolve1.") === 0 ||
+         action.id.indexOf("org.freedesktop.network1.") === 0) &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+  chmod 644 /etc/polkit-1/rules.d/50-sweek-tun.rules
+fi
+"#;
+
+        let status = Command::new("pkexec")
+            .args(["sh", "-c", setup_script, "sweek-tun-setup", setcap_bin])
+            .arg(&local_bin)
+            .status()
+            .map_err(|e| {
+                format!("Не удалось вызвать pkexec для настройки TUN ({e}). Переключитесь на System Proxy.")
+            })?;
+
+        if !status.success() {
+            return Err(
+                "Выдача прав для TUN отменена. Вы можете использовать режим System Proxy без прав администратора."
+                    .to_string(),
+            );
+        }
+
+        let _ = fs::write(&polkit_marker, b"1");
+        logs.push("[TUN] Права CAP_NET_ADMIN и правило Polkit успешно настроены".to_string());
+        Ok(local_bin)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = logs;
+        Ok(base_bin.to_path_buf())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn has_linux_net_admin_cap(bin: &Path) -> bool {
+    let getcap_bin = if Path::new("/usr/sbin/getcap").exists() {
+        "/usr/sbin/getcap"
+    } else if Path::new("/sbin/getcap").exists() {
+        "/sbin/getcap"
+    } else {
+        "getcap"
+    };
+
+    Command::new(getcap_bin)
+        .arg(bin)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|out| out.contains("cap_net_admin"))
+        .unwrap_or(false)
+}
+
+struct ClassifiedRules {
+    domains: Vec<String>,
+    domain_suffixes: Vec<String>,
+    ip_cidrs: Vec<String>,
+}
+
+fn classify_rule_list(entries: &[String]) -> ClassifiedRules {
+    let mut domains = Vec::new();
+    let mut domain_suffixes = Vec::new();
+    let mut ip_cidrs = Vec::new();
+
+    for raw in entries {
+        let item = raw.trim().to_lowercase();
+        if item.is_empty() {
+            continue;
+        }
+        if item.contains('/') {
+            ip_cidrs.push(item);
+        } else if let Ok(ip) = item.parse::<IpAddr>() {
+            let suffix = if ip.is_ipv4() { "32" } else { "128" };
+            ip_cidrs.push(format!("{ip}/{suffix}"));
+        } else if item == "localhost" {
+            domains.push(item);
+        } else {
+            let cleaned = item
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .to_string();
+            if !cleaned.is_empty() {
+                domain_suffixes.push(cleaned);
+            }
+        }
+    }
+
+    ClassifiedRules {
+        domains,
+        domain_suffixes,
+        ip_cidrs,
+    }
+}
+
+/// Builds a clean, validated sing-box v1.14 JSON configuration.
+pub fn build_singbox_config(
+    proxy: &ProxyItem,
+    settings: &AppSettings,
+    clash_api_port: u16,
+) -> Value {
+    // 1. DNS servers
+    let mut dns_servers: Vec<Value> = Vec::new();
+    match settings.dns_server.as_str() {
+        "google" => {
+            dns_servers.push(json!({
+                "type": "https",
+                "tag": "dns-remote",
+                "server": "8.8.8.8",
+                "detour": "proxy"
+            }));
+        }
+        "system" => {
+            dns_servers.push(json!({
+                "type": "local",
+                "tag": "dns-remote"
+            }));
+        }
+        _ => {
+            // Default: Cloudflare DoH over TCP through SOCKS5 proxy (prevents DNS leaks & works on TCP-only SOCKS5!)
+            dns_servers.push(json!({
+                "type": "https",
+                "tag": "dns-remote",
+                "server": "1.1.1.1",
+                "detour": "proxy"
+            }));
+        }
+    }
+    dns_servers.push(json!({
+        "type": "local",
+        "tag": "dns-direct"
+    }));
+
+    // 2. Inbounds
+    let mut inbounds: Vec<Value> = vec![json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": settings.local_port
+    })];
+
+    if settings.capture_mode == "tun" {
+        let iface = if cfg!(target_os = "windows") {
+            "SweekTun"
+        } else {
+            "sweek0"
+        };
+        inbounds.push(json!({
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": iface,
+            "address": ["172.19.0.1/30"],
+            "mtu": 1500,
+            "auto_route": true,
+            "strict_route": true,
+            "stack": "mixed"
+        }));
+    }
+
+    // 3. Outbounds
+    let mut socks_out = json!({
+        "type": "socks",
+        "tag": "proxy",
+        "server": proxy.host,
+        "server_port": proxy.port,
+        "version": "5"
+    });
+    if let Some(obj) = socks_out.as_object_mut() {
+        if let Some(user) = &proxy.username {
+            if !user.is_empty() {
+                obj.insert("username".to_string(), json!(user));
+            }
+        }
+        if let Some(pass) = &proxy.password {
+            if !pass.is_empty() {
+                obj.insert("password".to_string(), json!(pass));
+            }
+        }
+    }
+
+    let outbounds = vec![
+        socks_out,
+        json!({
+            "type": "direct",
+            "tag": "direct"
+        }),
+    ];
+
+    // 4. Routing & DNS rules (Rule mode vs Global mode)
+    let mut route_rules: Vec<Value> = vec![
+        json!({ "action": "sniff" }),
+        json!({ "protocol": "dns", "action": "hijack-dns" }),
+    ];
+    let mut dns_rules: Vec<Value> = Vec::new();
+
+    if settings.lan_bypass {
+        route_rules.push(json!({
+            "ip_is_private": true,
+            "outbound": "direct"
+        }));
+    }
+
+    if settings.routing_mode == "rule" {
+        // Blacklist -> action: reject
+        let bl = classify_rule_list(&settings.blacklist);
+        if !bl.domains.is_empty() {
+            route_rules.push(json!({ "domain": bl.domains, "action": "reject" }));
+        }
+        if !bl.domain_suffixes.is_empty() {
+            dns_rules.push(json!({ "domain_suffix": bl.domain_suffixes.clone(), "action": "reject" }));
+            route_rules.push(json!({ "domain_suffix": bl.domain_suffixes, "action": "reject" }));
+        }
+        if !bl.ip_cidrs.is_empty() {
+            route_rules.push(json!({ "ip_cidr": bl.ip_cidrs, "action": "reject" }));
+        }
+
+        // Whitelist -> outbound: direct (+ direct local DNS)
+        let wl = classify_rule_list(&settings.whitelist);
+        if !wl.domains.is_empty() {
+            dns_rules.push(json!({ "domain": wl.domains.clone(), "server": "dns-direct" }));
+            route_rules.push(json!({ "domain": wl.domains, "outbound": "direct" }));
+        }
+        if !wl.domain_suffixes.is_empty() {
+            dns_rules.push(json!({ "domain_suffix": wl.domain_suffixes.clone(), "server": "dns-direct" }));
+            route_rules.push(json!({ "domain_suffix": wl.domain_suffixes, "outbound": "direct" }));
+        }
+        if !wl.ip_cidrs.is_empty() {
+            route_rules.push(json!({ "ip_cidr": wl.ip_cidrs, "outbound": "direct" }));
+        }
+    }
+
+    json!({
+        "log": {
+            "level": "info",
+            "timestamp": true
+        },
+        "dns": {
+            "servers": dns_servers,
+            "rules": dns_rules,
+            "final": "dns-remote"
+        },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "auto_detect_interface": true,
+            "default_domain_resolver": "dns-direct",
+            "rules": route_rules,
+            "final": "proxy"
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{clash_api_port}")
+            }
+        }
+    })
+}

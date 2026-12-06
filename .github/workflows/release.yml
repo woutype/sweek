@@ -1,0 +1,103 @@
+name: Release Sweek (Linux & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch sing-box sidecar binaries
+        run: python3 scripts/fetch-sing-box.py
+
+      - name: Build Linux .deb and Portable .AppImage
+        run: |
+          npm ci
+          npx tauri build --bundles deb,appimage
+
+      - name: Rename Linux release files
+        run: |
+          mkdir -p release-files
+          cp src-tauri/target/release/bundle/deb/*.deb release-files/Sweek-Linux-x64.deb
+          cp src-tauri/target/release/bundle/appimage/*.AppImage release-files/Sweek-Linux-x64-Portable.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-files
+          path: release-files/*
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch sing-box sidecar binaries
+        run: python scripts/fetch-sing-box.py
+
+      - name: Build Windows NSIS Setup (.exe)
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - name: Assemble Windows Setup & Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-files | Out-Null
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Copy-Item $setup.FullName release-files/Sweek-Windows-x64-Setup.exe
+
+          New-Item -ItemType Directory -Force -Path dist-portable/Sweek-Portable | Out-Null
+          Copy-Item src-tauri/target/release/sweek.exe dist-portable/Sweek-Portable/Sweek.exe
+          Copy-Item src-tauri/binaries/sing-box-x86_64-pc-windows-msvc.exe dist-portable/Sweek-Portable/sing-box.exe
+          New-Item -ItemType File -Force -Path dist-portable/Sweek-Portable/portable | Out-Null
+          Compress-Archive -Path dist-portable/Sweek-Portable/* -DestinationPath release-files/Sweek-Windows-x64-Portable.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-files
+          path: release-files/*
+
+  publish-release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release with all 4 files
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            all-artifacts/Sweek-Linux-x64.deb
+            all-artifacts/Sweek-Linux-x64-Portable.AppImage
+            all-artifacts/Sweek-Windows-x64-Setup.exe
+            all-artifacts/Sweek-Windows-x64-Portable.zip

@@ -1,0 +1,90 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxyItem {
+    pub id: String,
+    pub name: String,
+    pub protocol: String, // "socks5"
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub speed_mbps: Option<f64>,
+    pub exit_ip: Option<String>,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppSettings {
+    pub capture_mode: String,  // "tun" | "system_proxy"
+    pub routing_mode: String,  // "rule" | "global"
+    pub local_port: u16,
+    pub dns_server: String,    // "cloudflare" | "google" | "system"
+    pub lan_bypass: bool,
+    pub theme: String,         // "dark" | "light" | "system"
+    pub minimize_to_tray: bool,
+    pub autostart: bool,
+    pub sidebar_expanded: bool,
+    pub last_tab: String,      // "dashboard" | "proxies" | "settings"
+    pub whitelist: Vec<String>,
+    pub blacklist: Vec<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            capture_mode: "tun".to_string(),
+            routing_mode: "rule".to_string(),
+            local_port: 10808,
+            dns_server: "cloudflare".to_string(),
+            lan_bypass: true,
+            theme: "dark".to_string(),
+            minimize_to_tray: true,
+            autostart: false,
+            sidebar_expanded: false,
+            last_tab: "dashboard".to_string(),
+            whitelist: vec![
+                "localhost".to_string(),
+                "127.0.0.1".to_string(),
+                "*.local".to_string(),
+            ],
+            blacklist: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppData {
+    pub proxies: Vec<ProxyItem>,
+    pub active_proxy_id: Option<String>,
+    pub settings: AppSettings,
+    pub window: Option<WindowBounds>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTestResult {
+    pub ok: bool,
+    pub latency_ms: Option<u64>,
+    pub speed_mbps: Option<f64>,
+    pub exit_ip: Option<String>,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub error: Option<String>,
+}

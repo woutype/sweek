@@ -1,0 +1,259 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  AppData,
+  AppSettings,
+  ConnectionEntry,
+  ConnectionState,
+  DEFAULT_SETTINGS,
+  ProxyItem,
+  ProxyTestResult,
+  UpdateProgress,
+} from "../types";
+
+const LOCAL_STORAGE_KEY = "sweek_app_data_v1";
+
+export interface TrafficSample {
+  up: number;
+  down: number;
+}
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function loadAppData(): Promise<AppData> {
+  if (isTauriEnv()) {
+    try {
+      return await invoke<AppData>("load_state");
+    } catch (err) {
+      console.error("Failed to load state from Tauri:", err);
+    }
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) as AppData;
+  } catch {
+    // ignore
+  }
+  return {
+    proxies: [],
+    activeProxyId: null,
+    settings: DEFAULT_SETTINGS,
+  };
+}
+
+export async function saveAppData(data: AppData): Promise<void> {
+  if (isTauriEnv()) {
+    try {
+      await invoke("save_state", { data });
+      return;
+    } catch (err) {
+      console.error("Failed to save state via Tauri:", err);
+    }
+  }
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore
+  }
+}
+
+export async function startCore(proxy: ProxyItem, settings: AppSettings): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("start_core", { proxy, settings });
+  }
+}
+
+export async function stopCore(): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("stop_core");
+  }
+}
+
+export async function onCoreTraffic(
+  handler: (sample: TrafficSample) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const unlisten = await listen<TrafficSample>("core-traffic", (event) => {
+    handler(event.payload);
+  });
+  return unlisten;
+}
+
+export async function onCoreStopped(handler: () => void): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const unlisten = await listen("core-stopped", () => {
+    handler();
+  });
+  return unlisten;
+}
+
+export async function fetchConnections(): Promise<ConnectionEntry[]> {
+  if (!isTauriEnv()) return [];
+  try {
+    return await invoke<ConnectionEntry[]>("get_connections");
+  } catch {
+    return [];
+  }
+}
+
+export async function closeAllConnections(): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("close_all_connections");
+  }
+}
+
+export async function testProxyConnection(proxy: ProxyItem): Promise<ProxyTestResult> {
+  if (isTauriEnv()) {
+    return await invoke<ProxyTestResult>("test_proxy", { proxy });
+  }
+  await new Promise((r) => setTimeout(r, 450));
+  return {
+    ok: true,
+    latencyMs: Math.floor(35 + Math.random() * 65),
+    exitIp: proxy.host,
+    country: "Preview Mode",
+    countryCode: "XX",
+  };
+}
+
+export async function checkCurrentIp(): Promise<ProxyTestResult> {
+  if (isTauriEnv()) {
+    return await invoke<ProxyTestResult>("check_ip");
+  }
+  await new Promise((r) => setTimeout(r, 400));
+  return {
+    ok: true,
+    latencyMs: 42,
+    exitIp: "127.0.0.1",
+    country: "Browser Preview",
+    countryCode: "XX",
+  };
+}
+
+export async function fetchLogs(): Promise<string[]> {
+  if (isTauriEnv()) {
+    return await invoke<string[]>("get_logs");
+  }
+  return ["[Sweek] Режим предпросмотра в браузере"];
+}
+
+export async function logMessage(message: string): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("append_log", { message });
+  }
+}
+
+export interface UpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  downloadUrl?: string | null;
+  assetName?: string | null;
+  notes?: string | null;
+}
+
+export async function checkForUpdate(): Promise<UpdateInfo | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    return await invoke<UpdateInfo>("check_update");
+  } catch {
+    return null;
+  }
+}
+
+export async function installUpdate(downloadUrl: string, assetName: string): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("install_update", { downloadUrl, assetName });
+  }
+}
+
+export async function updateTrayState(state: ConnectionState): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("update_tray_state", { state });
+  }
+}
+
+export async function onTrayToggleConnect(handler: () => void): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const unlisten = await listen("tray-toggle-connect", () => {
+    handler();
+  });
+  return unlisten;
+}
+
+export async function minimizeWindow(): Promise<void> {
+  if (isTauriEnv()) {
+    await getCurrentWindow().minimize();
+  }
+}
+
+export async function toggleMaximizeWindow(): Promise<boolean> {
+  if (isTauriEnv()) {
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    return await win.isMaximized();
+  }
+  return false;
+}
+
+export async function subscribeWindowState(
+  onMaximizedChange: (maximized: boolean) => void,
+  onFocusRestore: () => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const win = getCurrentWindow();
+
+  try {
+    onMaximizedChange(await win.isMaximized());
+  } catch {
+    // ignore
+  }
+
+  const unlistenResize = await win.onResized(async () => {
+    try {
+      onMaximizedChange(await win.isMaximized());
+    } catch {
+      // ignore
+    }
+  });
+
+  const unlistenFocus = await win.onFocusChanged(({ payload: focused }) => {
+    if (focused) {
+      onFocusRestore();
+    }
+  });
+
+  return () => {
+    unlistenResize();
+    unlistenFocus();
+  };
+}
+
+export async function closeWindow(minimizeToTray: boolean): Promise<void> {
+  if (isTauriEnv()) {
+    if (minimizeToTray) {
+      await invoke("hide_to_tray");
+    } else {
+      await getCurrentWindow().close();
+    }
+  }
+}
+
+export async function applyPendingUpdate(): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke("apply_pending_update");
+}
+
+export async function onUpdateProgress(
+  handler: (progress: UpdateProgress) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const unlisten = await listen<UpdateProgress>("update-progress", (event) => {
+    handler(event.payload);
+  });
+  return unlisten;
+}
