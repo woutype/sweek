@@ -1,6 +1,6 @@
 [package]
 name = "sweek"
-version = "0.1.2"
+version = "0.1.3"
 description = "Sweek — minimalist cross-platform SOCKS5 / VPN client"
 authors = ["Sweek"]
 edition = "2021"
