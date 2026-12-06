@@ -46,6 +46,35 @@ import {
 
 const THEME_CACHE_KEY = "sweek_theme_cache";
 
+type ToastType = "error" | "success" | "info";
+
+const TOAST_STYLES: Record<ToastType, string> = {
+  error: "border-red-500/35 text-red-600 dark:text-red-200",
+  success: "border-emerald-500/35 text-emerald-700 dark:text-emerald-200",
+  info: "border-[var(--border-accent)] text-[var(--text-primary)]",
+};
+
+/** Everything that affects the generated sing-box config; a change triggers a hot reload. */
+function computeCoreConfigSignature(data: AppData): string {
+  const proxy = data.proxies.find((p) => p.id === data.activeProxyId);
+  if (!proxy) return "";
+  const s = data.settings;
+  return JSON.stringify({
+    proxyId: proxy.id,
+    host: proxy.host,
+    port: proxy.port,
+    user: proxy.username,
+    pass: proxy.password,
+    capture: s.captureMode,
+    routing: s.routingMode,
+    portLocal: s.localPort,
+    dns: s.dnsServer,
+    lan: s.lanBypass,
+    wl: s.whitelist,
+    bl: s.blacklist,
+  });
+}
+
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   dashboard: { title: "Главная", subtitle: "Панель управления Sweek" },
   proxies: { title: "Прокси", subtitle: "SOCKS5 серверы" },
@@ -87,7 +116,11 @@ export function App() {
 
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
 
-  const [toast, setToast] = useState<{ text: string; closing: boolean } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    type: ToastType;
+    closing: boolean;
+  } | null>(null);
   const [portConflict, setPortConflict] = useState<{ port: number; suggested: number } | null>(
     null
   );
@@ -116,6 +149,10 @@ export function App() {
   const saveTimerRef = useRef<number | null>(null);
   const toggleConnectRef = useRef<() => void>(() => {});
   const latestDataRef = useRef<AppData>(data);
+  const connectionStateRef = useRef<ConnectionState>("disconnected");
+  connectionStateRef.current = connectionState;
+  /** Incremented on every connect/disconnect click; stale async connect steps bail out. */
+  const connectAttemptRef = useRef(0);
 
   /** Updates React state AND schedules debounced atomic write to disk. */
   const mutateAndPersist = useCallback((updater: (prev: AppData) => AppData) => {
@@ -136,13 +173,13 @@ export function App() {
     });
   }, []);
 
-  const showToast = (text: string) => {
+  const showToast = (text: string, type: ToastType = "error") => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     if (toastCloseTimerRef.current) {
       window.clearTimeout(toastCloseTimerRef.current);
       toastCloseTimerRef.current = null;
     }
-    setToast({ text, closing: false });
+    setToast({ text, type, closing: false });
     toastTimerRef.current = window.setTimeout(() => {
       dismissToast();
     }, 5200);
@@ -204,6 +241,7 @@ export function App() {
   useEffect(() => {
     if (!loaded) return;
     let unlistenUpdate: (() => void) | undefined;
+    let cancelled = false;
 
     void onUpdateProgress((progress) => {
       setUpdateProgress({
@@ -211,7 +249,8 @@ export function App() {
         version: updateVersionRef.current,
       });
     }).then((fn) => {
-      unlistenUpdate = fn;
+      if (cancelled) fn();
+      else unlistenUpdate = fn;
     });
 
     const timer = window.setTimeout(() => {
@@ -238,6 +277,7 @@ export function App() {
     }, 2500);
 
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
       unlistenUpdate?.();
     };
@@ -257,6 +297,7 @@ export function App() {
   // Track window maximize/restore and tray focus restore
   useEffect(() => {
     let cleanup: (() => void) | undefined;
+    let disposed = false;
     void subscribeWindowState(
       (max) => {
         setIsMaximized((prev) => {
@@ -270,9 +311,13 @@ export function App() {
         setWindowExiting(false);
       }
     ).then((fn) => {
-      cleanup = fn;
+      if (disposed) fn();
+      else cleanup = fn;
     });
-    return () => cleanup?.();
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
   }, []);
 
   // Pause infinite CSS animations and live stats UI updates when hidden/minimized
@@ -293,14 +338,18 @@ export function App() {
     let unlistenStopped: (() => void) | undefined;
     ensureTrafficListener();
 
+    let disposed = false;
     void onCoreStopped(() => {
+      connectAttemptRef.current++;
       setConnectionState("disconnected");
       showToast("Соединение остановлено ядром sing-box");
     }).then((fn) => {
-      unlistenStopped = fn;
+      if (disposed) fn();
+      else unlistenStopped = fn;
     });
 
     return () => {
+      disposed = true;
       disposeTrafficListener();
       unlistenStopped?.();
     };
@@ -314,12 +363,15 @@ export function App() {
   // Listen for tray "Включить VPN" / "Выключить VPN" clicks
   useEffect(() => {
     let dispose: (() => void) | undefined;
+    let disposed = false;
     void onTrayToggleConnect(() => {
       toggleConnectRef.current();
     }).then((unlisten) => {
-      dispose = unlisten;
+      if (disposed) unlisten();
+      else dispose = unlisten;
     });
     return () => {
+      disposed = true;
       dispose?.();
     };
   }, []);
@@ -344,51 +396,45 @@ export function App() {
   );
 
   // Hot-reload sing-box if proxy or network/routing settings change while connected
-  const coreConfigSignature = useMemo(() => {
-    if (!activeProxy) return "";
-    const s = data.settings;
-    return JSON.stringify({
-      proxyId: activeProxy.id,
-      host: activeProxy.host,
-      port: activeProxy.port,
-      user: activeProxy.username,
-      pass: activeProxy.password,
-      capture: s.captureMode,
-      routing: s.routingMode,
-      portLocal: s.localPort,
-      dns: s.dnsServer,
-      lan: s.lanBypass,
-      wl: s.whitelist,
-      bl: s.blacklist,
-    });
-  }, [activeProxy, data.settings]);
+  const coreConfigSignature = useMemo(() => computeCoreConfigSignature(data), [data]);
 
   const prevSignatureRef = useRef(coreConfigSignature);
   useEffect(() => {
-    if (!loaded) {
+    // While connecting, the connect flow itself records which config it started with.
+    if (connectionState === "connecting") return;
+    if (!loaded || connectionState !== "connected") {
       prevSignatureRef.current = coreConfigSignature;
       return;
     }
     if (prevSignatureRef.current === coreConfigSignature) return;
     prevSignatureRef.current = coreConfigSignature;
 
-    if (connectionState !== "connected" || !activeProxy) return;
-
+    // The timer is intentionally NOT cleared when unrelated state changes re-run this
+    // effect (e.g. switching tabs updates settings) — that used to drop pending reloads.
+    // It always reads the latest data at fire time.
     if (reloadCoreTimerRef.current) window.clearTimeout(reloadCoreTimerRef.current);
     reloadCoreTimerRef.current = window.setTimeout(() => {
-      void startCore(activeProxy, data.settings).catch((err) => {
+      reloadCoreTimerRef.current = null;
+      if (connectionStateRef.current !== "connected") return;
+      const latest = latestDataRef.current;
+      const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId);
+      if (!proxy) return;
+      const attempt = connectAttemptRef.current;
+      prevSignatureRef.current = computeCoreConfigSignature(latest);
+      void startCore(proxy, latest.settings).catch((err) => {
+        if (attempt !== connectAttemptRef.current) return;
         setConnectionState("disconnected");
         handleCoreStartError(err);
       });
     }, 350);
+  }, [loaded, coreConfigSignature, connectionState]);
 
-    return () => {
-      if (reloadCoreTimerRef.current) {
-        window.clearTimeout(reloadCoreTimerRef.current);
-        reloadCoreTimerRef.current = null;
-      }
-    };
-  }, [loaded, coreConfigSignature, connectionState, activeProxy, data.settings]);
+  useEffect(
+    () => () => {
+      if (reloadCoreTimerRef.current) window.clearTimeout(reloadCoreTimerRef.current);
+    },
+    []
+  );
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -440,7 +486,14 @@ export function App() {
   };
 
   const handleToggleConnect = async () => {
+    const attempt = ++connectAttemptRef.current;
+    const isCancelled = () => attempt !== connectAttemptRef.current;
+
     if (connectionState === "connected" || connectionState === "connecting") {
+      if (reloadCoreTimerRef.current) {
+        window.clearTimeout(reloadCoreTimerRef.current);
+        reloadCoreTimerRef.current = null;
+      }
       setConnectionState("disconnected");
       resetTotalTraffic();
       await stopCore();
@@ -449,13 +502,15 @@ export function App() {
 
     if (!activeProxy) {
       setActiveTab("proxies");
-      showToast("Сначала добавьте или выберите SOCKS5-прокси");
+      showToast("Сначала добавьте или выберите SOCKS5-прокси", "info");
       return;
     }
 
     setConnectionState("connecting");
 
     const testRes = await testProxyConnection(activeProxy);
+    // User pressed "disconnect" (or the proxy changed) while the test was running.
+    if (isCancelled()) return;
     if (!testRes.ok) {
       const errMsg = testRes.error ?? "Прокси не отвечает";
       mutateAndPersist((prev) => ({
@@ -487,11 +542,19 @@ export function App() {
     }));
 
     try {
-      prevSignatureRef.current = coreConfigSignature;
-      await startCore(activeProxy, latestDataRef.current.settings);
+      const latest = latestDataRef.current;
+      const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId) ?? activeProxy;
+      prevSignatureRef.current = computeCoreConfigSignature(latest);
+      await startCore(proxy, latest.settings);
+      if (isCancelled()) {
+        // Disconnect was requested while sing-box was starting: make sure it is not left running.
+        if (connectionStateRef.current === "disconnected") await stopCore();
+        return;
+      }
       resetTotalTraffic();
       setConnectionState("connected");
     } catch (err) {
+      if (isCancelled()) return;
       setConnectionState("disconnected");
       handleCoreStartError(err);
     }
@@ -520,6 +583,19 @@ export function App() {
   };
 
   const handleDeleteProxy = (id: string) => {
+    const remainingCount = latestDataRef.current.proxies.filter((p) => p.id !== id).length;
+    if (remainingCount === 0 && connectionStateRef.current !== "disconnected") {
+      // The last proxy is gone: nothing to route through, so stop the core instead of
+      // leaving it running with a deleted upstream.
+      connectAttemptRef.current++;
+      if (reloadCoreTimerRef.current) {
+        window.clearTimeout(reloadCoreTimerRef.current);
+        reloadCoreTimerRef.current = null;
+      }
+      setConnectionState("disconnected");
+      resetTotalTraffic();
+      void stopCore();
+    }
     mutateAndPersist((prev) => {
       const remaining = prev.proxies.filter((p) => p.id !== id);
       const nextActive =
@@ -698,7 +774,7 @@ export function App() {
                   settings: updater(prev.settings),
                 }))
               }
-              onShowToast={(msg) => showToast(msg)}
+              onShowToast={(msg, type) => showToast(msg, type)}
             />
           )}
 
@@ -858,14 +934,16 @@ export function App() {
         {/* Animated error / status Toast */}
         {toast && (
           <div
-            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[540px] glass-sheet rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center gap-2.5 shadow-2xl border border-red-500/35 text-[12.5px] leading-snug text-red-200 ${
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[540px] glass-sheet rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center gap-2.5 shadow-2xl border text-[12.5px] leading-snug ${TOAST_STYLES[toast.type]} ${
               toast.closing ? "animate-chip-out" : "animate-chip-pop"
             }`}
           >
-            <span>{toast.text}</span>
+            <span className="selectable-text">{toast.text}</span>
             <button
               type="button"
               onClick={dismissToast}
+              aria-label="Закрыть уведомление"
+              title="Закрыть"
               className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
             >
               <CloseIcon className="w-3.5 h-3.5" />

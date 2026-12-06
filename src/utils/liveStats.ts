@@ -24,6 +24,10 @@ const listeners = new Set<() => void>();
 let sessionTimer: number | null = null;
 let trafficSubscribed = false;
 let unlistenTraffic: (() => void) | null = null;
+// Incremented on every subscribe/dispose so a late-resolving `listen()` from an
+// already disposed subscription (e.g. React StrictMode double effects) unsubscribes
+// itself instead of leaking a second listener that would double-count traffic.
+let trafficGeneration = 0;
 let connectedAtMs: number | null = null;
 let lastTrafficAtMs = 0;
 let isHidden = typeof document !== "undefined" ? document.hidden : false;
@@ -94,6 +98,7 @@ export function setLiveStatsHidden(hidden: boolean) {
 export function ensureTrafficListener() {
   if (trafficSubscribed) return;
   trafficSubscribed = true;
+  const generation = ++trafficGeneration;
   void onCoreTraffic((sample) => {
     lastTrafficAtMs = Date.now();
     snapshot = {
@@ -108,12 +113,17 @@ export function ensureTrafficListener() {
       emit();
     }
   }).then((fn) => {
+    if (generation !== trafficGeneration || !trafficSubscribed) {
+      fn();
+      return;
+    }
     unlistenTraffic = fn;
   });
 }
 
 export function disposeTrafficListener() {
   trafficSubscribed = false;
+  trafficGeneration++;
   if (unlistenTraffic) {
     unlistenTraffic();
     unlistenTraffic = null;

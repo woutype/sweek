@@ -10,7 +10,7 @@ import {
   TrashIcon,
 } from "../components/Icons";
 import type { AppSettings, ConnectionEntry, ConnectionState } from "../types";
-import { formatBytes } from "../utils/proxyParser";
+import { formatBytes, parseRuleEntries } from "../utils/proxyParser";
 import { closeAllConnections, fetchConnections } from "../utils/tauri";
 
 interface RequestsProps {
@@ -33,8 +33,13 @@ function getRootDomain(host: string): string | null {
   return parts.slice(-2).join(".");
 }
 
+/** Rule entries like "*.example.com" / ".example.com" mean the same as "example.com" (suffix match). */
 function normalizeRuleHost(raw: string): string {
-  return raw.trim().toLowerCase();
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, "")
+    .replace(/^\.+/, "");
 }
 
 export function Requests({
@@ -168,7 +173,9 @@ export function Requests({
   }, [connections, search]);
 
   const addRule = (target: "whitelist" | "blacklist", closeModal: () => void) => {
-    const clean = normalizeRuleHost(ruleInput);
+    // Same normalization as the rule lists in Settings (strips scheme, path, port).
+    const parsed = parseRuleEntries(ruleInput)[0] ?? "";
+    const clean = normalizeRuleHost(parsed);
     if (!clean) {
       onShowToast("Укажите домен или IP-адрес", "error");
       return;
@@ -210,13 +217,15 @@ export function Requests({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Поиск по домену, IP, процессу..."
-            className="w-full px-3.5 py-2 pr-8 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500/60 transition-colors"
+            className="w-full px-3.5 py-2 pr-8 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--border-accent)] transition-colors"
           />
           {search && (
             <button
+              type="button"
               onClick={() => setSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors cursor-pointer"
               title="Очистить поиск"
+              aria-label="Очистить поиск"
             >
               <CloseIcon className="w-3.5 h-3.5" />
             </button>
@@ -229,8 +238,10 @@ export function Requests({
           </span>
 
           <button
+            type="button"
             onClick={() => setAutoRefresh((v) => !v)}
-            className={`btn-tactile px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-colors whitespace-nowrap ${
+            aria-pressed={autoRefresh}
+            className={`btn-tactile px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-colors whitespace-nowrap cursor-pointer ${
               autoRefresh
                 ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
                 : "bg-black/5 dark:bg-white/[0.06] border-black/10 dark:border-white/10 text-slate-600 dark:text-slate-300"
@@ -250,17 +261,19 @@ export function Requests({
           </button>
 
           <button
+            type="button"
             onClick={handleManualRefresh}
             disabled={!isConnected || loading}
-            className="btn-tactile px-3 py-2 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+            className="btn-tactile cursor-pointer disabled:cursor-default px-3 py-2 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
           >
             {loading ? "Обновл..." : "Обновить"}
           </button>
 
           <button
+            type="button"
             onClick={handleCloseAll}
             disabled={!isConnected || connections.length === 0}
-            className="btn-tactile px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+            className="btn-tactile cursor-pointer disabled:cursor-default px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
             title="Закрыть все активные соединения"
           >
             <TrashIcon className="w-3.5 h-3.5" />
@@ -281,7 +294,7 @@ export function Requests({
       {/* Connections list */}
       {!isConnected ? (
         <div className="glass-card rounded-2xl p-10 text-center space-y-2.5 animate-card-enter">
-          <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-violet-400 flex items-center justify-center mx-auto">
             <RequestsIcon className="w-6 h-6" />
           </div>
           <p className="text-sm font-semibold text-slate-800 dark:text-white">
@@ -326,13 +339,16 @@ export function Requests({
             {filteredConnections.slice(0, visibleLimit).map((conn) => {
               const ruleStatus = getHostRuleStatus(conn.host);
               const chainLower = (conn.chains[0] || "").toLowerCase();
+              // The real outbound reported by sing-box wins; lists are only a fallback and
+              // only matter in Rule mode (Global mode ignores them).
+              const listStatus = settings.routingMode === "rule" ? ruleStatus : null;
               const isBlocked =
                 chainLower === "block" ||
                 chainLower === "reject" ||
-                ruleStatus === "blacklist";
+                (!chainLower && listStatus === "blacklist");
               const isDirect =
                 !isBlocked &&
-                (chainLower === "direct" || ruleStatus === "whitelist");
+                (chainLower === "direct" || (!chainLower && listStatus === "whitelist"));
 
               const statusMeta = isBlocked
                 ? {
@@ -464,8 +480,11 @@ export function Requests({
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={requestClose}
-                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  aria-label="Закрыть"
+                  title="Закрыть"
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   <CloseIcon className="w-4 h-4" />
                 </button>
@@ -502,7 +521,7 @@ export function Requests({
                   type="text"
                   value={ruleInput}
                   onChange={(e) => setRuleInput(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500/60 transition-colors"
+                  className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white focus:outline-none focus:border-[var(--border-accent)] transition-colors"
                   placeholder="example.com"
                 />
                 {rootSuggestion && rootSuggestion !== selected.host.toLowerCase() && (
@@ -511,9 +530,9 @@ export function Requests({
                     <button
                       type="button"
                       onClick={() => setRuleInput(selected.host)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors ${
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                         ruleInput.toLowerCase() === selected.host.toLowerCase()
-                          ? "bg-blue-500 text-white"
+                          ? "bg-[var(--accent)] text-white"
                           : "bg-black/5 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/15"
                       }`}
                     >
@@ -522,9 +541,9 @@ export function Requests({
                     <button
                       type="button"
                       onClick={() => setRuleInput(rootSuggestion)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors ${
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                         ruleInput.toLowerCase() === rootSuggestion
-                          ? "bg-blue-500 text-white"
+                          ? "bg-[var(--accent)] text-white"
                           : "bg-black/5 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/15"
                       }`}
                     >
@@ -539,7 +558,7 @@ export function Requests({
                 <button
                   type="button"
                   onClick={() => addRule("whitelist", requestClose)}
-                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-2"
+                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ShieldIcon className="w-4 h-4" />
                   <span>В белый список</span>
@@ -547,7 +566,7 @@ export function Requests({
                 <button
                   type="button"
                   onClick={() => addRule("blacklist", requestClose)}
-                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center gap-2"
+                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <BanIcon className="w-4 h-4" />
                   <span>В чёрный список</span>

@@ -33,6 +33,9 @@ export function Proxies({
 }: ProxiesProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProxy, setEditingProxy] = useState<ProxyItem | null>(null);
+  // New key per opening: fresh form state every time, while the closing modal keeps
+  // its key so the exit animation can finish.
+  const [modalSession, setModalSession] = useState(0);
 
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [menuClosingId, setMenuClosingId] = useState<string | null>(null);
@@ -52,6 +55,7 @@ export function Proxies({
 
   const openAddModal = () => {
     setEditingProxy(null);
+    setModalSession((n) => n + 1);
     setModalOpen(true);
   };
 
@@ -239,6 +243,8 @@ export function Proxies({
                         e.stopPropagation();
                         toggleContextMenu(proxy.id);
                       }}
+                      aria-label="Действия"
+                      title="Действия"
                       className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
                     >
                       <MoreIcon className="w-4 h-4" />
@@ -256,6 +262,7 @@ export function Proxies({
                           onClick={() => {
                             closeContextMenu();
                             setEditingProxy(proxy);
+                            setModalSession((n) => n + 1);
                             setModalOpen(true);
                           }}
                           className="flex items-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium hover:bg-white/10 active:scale-[0.97] transition-all cursor-pointer"
@@ -283,7 +290,7 @@ export function Proxies({
 
       <ProxyModal
         open={modalOpen}
-        key={editingProxy?.id ?? (modalOpen ? "new" : "closed")}
+        key={modalSession}
         initial={editingProxy}
         onClose={() => setModalOpen(false)}
         onSave={onAddOrUpdateProxies}

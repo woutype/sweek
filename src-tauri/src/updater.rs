@@ -238,7 +238,15 @@ pub async fn download_and_install_update(
     let total_len = resp.content_length();
     let temp_dir = std::env::temp_dir().join("sweek-update");
     let _ = fs::create_dir_all(&temp_dir);
-    let file_path = temp_dir.join(asset_name);
+    // The asset name comes from the GitHub API: keep only the bare file name so it
+    // can never escape the temp directory.
+    let safe_name = std::path::Path::new(asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| format!("Некорректное имя файла обновления: {asset_name}"))?
+        .to_string();
+    let file_path = temp_dir.join(&safe_name);
     let file = fs::File::create(&file_path)
         .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?;
     let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
@@ -329,6 +337,12 @@ pub fn apply_pending_update(app: &AppHandle, logs: &LogState) -> Result<(), Stri
     Ok(())
 }
 
+/// Escapes a value for use inside a single-quoted PowerShell string.
+#[cfg(target_os = "windows")]
+fn ps_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
 fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -363,9 +377,13 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
         }
 
         if asset_name.ends_with(".deb") {
+            let relaunch = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "sweek".to_string());
             let script = format!(
-                "sleep 0.8 && pkexec dpkg -i \"{}\" && nohup sweek >/dev/null 2>&1 &",
-                file_path.display()
+                "sleep 0.8 && pkexec dpkg -i \"{}\" && nohup \"{}\" >/dev/null 2>&1 &",
+                file_path.display(),
+                relaunch
             );
             Command::new("sh")
                 .args(["-c", &script])
@@ -381,9 +399,15 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
     {
         if asset_name.ends_with(".exe") {
             // NSIS silent update + relaunch
+            // Relaunch the exe that is running now (works for per-user and per-machine installs);
+            // fall back to the default per-user location.
+            let current = std::env::current_exe()
+                .map(|p| ps_quote(&p.display().to_string()))
+                .unwrap_or_default();
             let ps_script = format!(
-                "Start-Sleep -Seconds 1; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe'; if (Test-Path $exe) {{ Start-Process $exe }}",
-                file_path.display()
+                "Start-Sleep -Seconds 1; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; $exe = '{}'; if (-not $exe -or -not (Test-Path $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; if (Test-Path $exe) {{ Start-Process $exe }}",
+                ps_quote(&file_path.display().to_string()),
+                current
             );
             Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
@@ -407,10 +431,10 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
                  Expand-Archive -Path '{zip}' -DestinationPath '{ext}' -Force; \
                  Get-ChildItem -Path '{ext}' -Force | ForEach-Object {{ Copy-Item -Path $_.FullName -Destination '{dst}' -Recurse -Force }}; \
                  Start-Process -FilePath '{exe}'",
-                ext = extract_dir.display(),
-                zip = file_path.display(),
-                dst = install_dir.display(),
-                exe = exe.display()
+                ext = ps_quote(&extract_dir.display().to_string()),
+                zip = ps_quote(&file_path.display().to_string()),
+                dst = ps_quote(&install_dir.display().to_string()),
+                exe = ps_quote(&exe.display().to_string())
             );
 
             Command::new("powershell")

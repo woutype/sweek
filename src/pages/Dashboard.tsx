@@ -143,7 +143,7 @@ export function Dashboard({
                     />
                   )}
                   <span className="text-[10.5px] font-bold tracking-wider uppercase opacity-95">
-                    {isConnected ? "Отключить" : isConnecting ? "..." : "Подключить"}
+                    {isConnected ? "Отключить" : isConnecting ? "Запуск" : "Подключить"}
                   </span>
                 </button>
               </div>

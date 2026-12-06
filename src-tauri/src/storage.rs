@@ -43,8 +43,15 @@ pub fn load_app_data() -> AppData {
 fn load_unlocked() -> AppData {
     let path = data_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(data) = serde_json::from_str::<AppData>(&raw) {
-            return data;
+        match serde_json::from_str::<AppData>(&raw) {
+            Ok(data) => return data,
+            Err(_) if !raw.trim().is_empty() => {
+                // Keep a copy of the unreadable file: the next save would otherwise
+                // silently replace the user's proxies and settings with defaults.
+                let backup = path.with_extension("json.corrupt.bak");
+                let _ = fs::write(&backup, raw);
+            }
+            Err(_) => {}
         }
     }
     AppData::default()
@@ -91,6 +98,16 @@ pub fn save_window_bounds(bounds: WindowBounds) {
         } else {
             current.window = Some(bounds);
         }
+    } else if let Some(prev) = current.window {
+        // Fields that could not be measured (e.g. compact mode below the minimum
+        // size) keep their previously saved values.
+        current.window = Some(WindowBounds {
+            width: bounds.width.or(prev.width),
+            height: bounds.height.or(prev.height),
+            x: bounds.x.or(prev.x),
+            y: bounds.y.or(prev.y),
+            maximized: false,
+        });
     } else {
         current.window = Some(bounds);
     }

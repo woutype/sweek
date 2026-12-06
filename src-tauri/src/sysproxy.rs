@@ -151,10 +151,9 @@ fn notify_kde_proxy_reload() {
 
 #[cfg(target_os = "linux")]
 fn command_exists(bin: &str) -> bool {
-    Command::new("which")
-        .arg(bin)
-        .output()
-        .map(|o| o.status.success())
+    // Scan PATH directly: `which` itself is not installed on every distro.
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file()))
         .unwrap_or(false)
 }
 

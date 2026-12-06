@@ -14,6 +14,15 @@ function makeId(): string {
  * 3) user:pass@host:port
  * 4) host:port
  */
+/** `[2001:db8::1]` -> `2001:db8::1` (sing-box / reqwest expect a bare IPv6 host). */
+export function stripIpv6Brackets(host: string): string {
+  const trimmed = host.trim();
+  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+}
+
+const IPV4_CIDR_RE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
+const IPV6_CIDR_RE = /^[0-9a-f:.]*:[0-9a-f:.]*\/\d{1,3}$/i;
+
 export function parseSingleProxy(
   rawLine: string,
   fallbackName?: string
@@ -24,10 +33,11 @@ export function parseSingleProxy(
   // Format 1: URI scheme socks5:// or socks://
   if (/^socks5?h?:\/\//i.test(line)) {
     try {
-      // Normalize scheme to http:// so the standard URL parser handles userinfo/host/port/hash reliably
-      const normalized = line.replace(/^socks5?h?:\/\//i, "http://");
+      // Normalize to a non-special scheme: the URL parser still handles userinfo/host/port/hash,
+      // but (unlike http://) does not drop port 80 as a "default" port.
+      const normalized = line.replace(/^socks5?h?:\/\//i, "sweek://");
       const url = new URL(normalized);
-      const host = url.hostname;
+      const host = stripIpv6Brackets(url.hostname.toLowerCase());
       const port = Number(url.port);
       if (!host || !port || port < 1 || port > 65535) return null;
 
@@ -66,7 +76,7 @@ export function parseSingleProxy(
     const colonAddr = addr.lastIndexOf(":");
     if (colonAddr <= 0) return null;
 
-    const host = addr.slice(0, colonAddr).trim();
+    const host = stripIpv6Brackets(addr.slice(0, colonAddr));
     const port = Number(addr.slice(colonAddr + 1).trim());
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
 
@@ -138,20 +148,29 @@ export function parseProxyInput(rawText: string, customName?: string): ProxyItem
  */
 export function parseRuleEntries(raw: string): string[] {
   const tokens = raw
-    .split(/[\r\n,;]+/)
+    .split(/[\r\n,;\s]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 
   const cleaned: string[] = [];
   for (let item of tokens) {
-    item = item.replace(/^https?:\/\//i, "");
+    item = item.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
     const slashIdx = item.indexOf("/");
-    // Preserve CIDR masks like 192.168.0.0/16, strip URL paths otherwise
-    if (slashIdx > 0 && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(item)) {
+    // Preserve CIDR masks like 192.168.0.0/16 or fd00::/8, strip URL paths otherwise
+    if (slashIdx > 0 && !IPV4_CIDR_RE.test(item) && !IPV6_CIDR_RE.test(item)) {
       item = item.slice(0, slashIdx);
     }
-    item = item.toLowerCase().trim();
-    if (item && !cleaned.includes(item)) {
+    // Drop userinfo and :port from domain / IPv4 entries (bare IPv6 contains many colons)
+    const atIdx = item.lastIndexOf("@");
+    if (atIdx >= 0) item = item.slice(atIdx + 1);
+    if (item.startsWith("[")) {
+      const end = item.indexOf("]");
+      if (end > 0) item = item.slice(1, end);
+    } else if ((item.match(/:/g) ?? []).length === 1) {
+      item = item.replace(/:\d*$/, "");
+    }
+    item = item.toLowerCase().trim().replace(/\.+$/, "");
+    if (item && item !== "*." && !cleaned.includes(item)) {
       cleaned.push(item);
     }
   }

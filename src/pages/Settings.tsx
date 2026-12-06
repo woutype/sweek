@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatedModal } from "../components/AnimatedModal";
 import {
   BanIcon,
@@ -79,8 +79,19 @@ export function Settings({
   }, [settings.localPort]);
 
   const [checkingLeak, setCheckingLeak] = useState(false);
-  const [leakResult, setLeakResult] = useState<string | null>(null);
+  const [leakResult, setLeakResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const logsScrollRef = useRef<HTMLDivElement | null>(null);
   const [leakClosing, setLeakClosing] = useState(false);
+
+  // Newest log lines are at the bottom: show them right away when the modal opens.
+  useEffect(() => {
+    if (!logsOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const el = logsScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [logsOpen, logs]);
 
   const handleOpenLogs = async () => {
     const list = await fetchLogs();
@@ -95,12 +106,15 @@ export function Settings({
     try {
       const res = await checkCurrentIp();
       if (res.ok) {
-        setLeakResult(
-          `Внешний IP: ${res.exitIp ?? "—"} • ${res.country ?? "—"} (${res.latencyMs ?? 0} ms)`
-        );
+        setLeakResult({
+          ok: true,
+          text: `Внешний IP: ${res.exitIp ?? "—"} • ${res.country ?? "—"} (${res.latencyMs ?? 0} ms)`,
+        });
       } else {
-        setLeakResult(`Ошибка проверки: ${res.error ?? "нет сети"}`);
+        setLeakResult({ ok: false, text: `Ошибка проверки: ${res.error ?? "нет сети"}` });
       }
+    } catch (err) {
+      setLeakResult({ ok: false, text: `Ошибка проверки: ${String(err)}` });
     } finally {
       setCheckingLeak(false);
     }
@@ -247,14 +261,22 @@ export function Settings({
 
             {leakResult && (
               <div
-                className={`glass-card rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center justify-between gap-2 text-[12px] font-mono text-emerald-300 border-emerald-500/25 ${
+                className={`glass-card rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center justify-between gap-2 text-[12px] font-mono ${
+                  leakResult.ok
+                    ? "text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
+                    : "text-red-600 dark:text-red-300 border-red-500/30"
+                } ${
                   leakClosing ? "animate-chip-out" : "animate-chip-pop"
                 }`}
               >
-                <span className="selectable-text truncate">{leakResult}</span>
+                <span className="selectable-text truncate" title={leakResult.text}>
+                  {leakResult.text}
+                </span>
                 <button
                   type="button"
                   onClick={dismissLeakResult}
+                  aria-label="Скрыть результат"
+                  title="Скрыть"
                   className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
                 >
                   <CloseIcon className="w-3.5 h-3.5" />
@@ -432,12 +454,18 @@ export function Settings({
               <button
                 type="button"
                 onClick={requestClose}
+                aria-label="Закрыть"
+                title="Закрыть"
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
               >
                 <CloseIcon className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto rounded-2xl bg-black/30 border border-[var(--border-glass)] p-3.5 font-mono text-[11.5px] text-[var(--text-secondary)] flex flex-col gap-1 selectable-text">
+            <div
+              ref={logsScrollRef}
+              className="flex-1 overflow-y-auto rounded-2xl bg-black/30 border border-[var(--border-glass)] p-3.5 font-mono text-[11.5px] text-[var(--text-secondary)] flex flex-col gap-1 selectable-text"
+            >
+              {logs.length === 0 && <div className="opacity-70">Логов пока нет</div>}
               {logs.map((line, i) => (
                 <div key={i} className="break-all">
                   {line}

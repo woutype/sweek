@@ -9,7 +9,7 @@ import {
   SpinnerIcon,
 } from "./Icons";
 import { ProxyItem } from "../types";
-import { parseProxyInput } from "../utils/proxyParser";
+import { parseProxyInput, stripIpv6Brackets } from "../utils/proxyParser";
 import { testProxyConnection } from "../utils/tauri";
 
 interface ProxyModalProps {
@@ -50,26 +50,34 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
       return parsed;
     }
 
-    const cleanHost = host.trim();
+    const cleanHost = stripIpv6Brackets(host);
     const portNum = Number(port.trim());
     if (!cleanHost || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       setError("Укажите корректный хост (IP/домен) и порт от 1 до 65535");
       return null;
     }
 
+    const nextUsername = username.trim() || undefined;
+    const nextPassword = password || undefined;
+    // Keep previous test results only if the connection itself did not change;
+    // otherwise they would describe a different server.
+    const sameEndpoint =
+      initial != null &&
+      initial.host === cleanHost &&
+      initial.port === portNum &&
+      (initial.username || undefined) === nextUsername &&
+      (initial.password || undefined) === nextPassword;
+
     return [
       {
+        ...(sameEndpoint ? initial : {}),
         id: initial?.id ?? (crypto.randomUUID?.() || `px-${Date.now()}`),
         name: name.trim() || `${cleanHost}:${portNum}`,
         protocol: "socks5",
         host: cleanHost,
         port: portNum,
-        username: username.trim() || undefined,
-        password: password || undefined,
-        latencyMs: initial?.latencyMs,
-        exitIp: initial?.exitIp,
-        country: initial?.country,
-        countryCode: initial?.countryCode,
+        username: nextUsername,
+        password: nextPassword,
       },
     ];
   };
@@ -136,6 +144,8 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
               <button
                 type="button"
                 onClick={requestClose}
+                aria-label="Закрыть"
+                title="Закрыть"
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
               >
                 <CloseIcon className="w-4 h-4" />
@@ -287,6 +297,8 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       <button
                         type="button"
                         onClick={() => setShowPass((v) => !v)}
+                        aria-label={showPass ? "Скрыть пароль" : "Показать пароль"}
+                        title={showPass ? "Скрыть пароль" : "Показать пароль"}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer"
                       >
                         {showPass ? (

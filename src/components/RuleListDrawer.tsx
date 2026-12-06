@@ -25,6 +25,10 @@ export function RuleListDrawer({
   const [input, setInput] = useState("");
   const [removingSet, setRemovingSet] = useState<Record<string, boolean>>({});
   const removeTimersRef = useRef<number[]>([]);
+  // Latest list for delayed removals: two quick deletions must not resurrect the first one
+  // by filtering a stale `items` snapshot.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   useEffect(() => {
     return () => {
@@ -49,7 +53,9 @@ export function RuleListDrawer({
   const handleRemove = (target: string) => {
     setRemovingSet((prev) => ({ ...prev, [target]: true }));
     const t = window.setTimeout(() => {
-      onChange(items.filter((i) => i !== target));
+      const next = itemsRef.current.filter((i) => i !== target);
+      itemsRef.current = next;
+      onChange(next);
       setRemovingSet((prev) => {
         const copy = { ...prev };
         delete copy[target];
@@ -72,6 +78,8 @@ export function RuleListDrawer({
             <button
               type="button"
               onClick={requestClose}
+              aria-label="Закрыть"
+              title="Закрыть"
               className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
             >
               <CloseIcon className="w-4 h-4" />
@@ -133,6 +141,8 @@ export function RuleListDrawer({
                     <button
                       type="button"
                       onClick={() => handleRemove(item)}
+                      aria-label={`Удалить ${item}`}
+                      title="Удалить"
                       className="w-4 h-4 rounded-full flex items-center justify-center hover:bg-white/15 active:scale-85 transition-all cursor-pointer"
                     >
                       <CloseIcon className="w-3 h-3" />

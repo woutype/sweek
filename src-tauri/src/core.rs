@@ -248,10 +248,11 @@ impl CoreManager {
             });
         }
 
-        // Wait up to ~1.2s for local mixed port to come up (or catch immediate exit)
+        // Wait up to ~4s for local mixed port to come up (or catch immediate exit).
+        // TUN startup (interface + routes) can take noticeably longer than plain proxy mode.
         let addr = format!("127.0.0.1:{}", settings.local_port);
         let mut ready = false;
-        for _ in 0..12 {
+        for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Ok(Some(status)) = child.try_wait() {
                 let hint = if settings.capture_mode == "tun" {
@@ -272,13 +273,16 @@ impl CoreManager {
                 };
                 return Err(format!("sing-box завершился с кодом {status}. {hint}"));
             }
-            if tokio::time::timeout(
-                Duration::from_millis(80),
-                tokio::net::TcpStream::connect(&addr),
-            )
-            .await
-            .is_ok()
-            {
+            // Only a successful connect counts: `timeout(..).is_ok()` alone is also true
+            // when the connection was refused immediately.
+            if matches!(
+                tokio::time::timeout(
+                    Duration::from_millis(80),
+                    tokio::net::TcpStream::connect(&addr),
+                )
+                .await,
+                Ok(Ok(_))
+            ) {
                 ready = true;
                 break;
             }
@@ -597,7 +601,13 @@ fn prepare_tun_binary_buffered(base_bin: &Path, logs: &mut Vec<String>) -> Resul
         let local_bin = bin_dir.join("sing-box");
 
         let need_copy = match (fs::metadata(base_bin), fs::metadata(&local_bin)) {
-            (Ok(src_m), Ok(dst_m)) => src_m.len() != dst_m.len(),
+            (Ok(src_m), Ok(dst_m)) => {
+                let src_newer = match (src_m.modified(), dst_m.modified()) {
+                    (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
+                    _ => false,
+                };
+                src_m.len() != dst_m.len() || src_newer
+            }
             _ => true,
         };
 
@@ -726,20 +736,25 @@ fn classify_rule_list(entries: &[String]) -> ClassifiedRules {
             continue;
         }
         if item.contains('/') {
-            ip_cidrs.push(item);
-        } else if let Ok(ip) = item.parse::<IpAddr>() {
+            if let Some(cidr) = normalize_cidr(&item) {
+                ip_cidrs.push(cidr);
+                continue;
+            }
+        }
+        if let Ok(ip) = item.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() {
             let suffix = if ip.is_ipv4() { "32" } else { "128" };
             ip_cidrs.push(format!("{ip}/{suffix}"));
-        } else if item == "localhost" {
-            domains.push(item);
+            continue;
+        }
+        let Some(domain) = normalize_rule_domain(&item) else {
+            // Invalid entry (typo, URL fragment, ...): skip it instead of letting
+            // sing-box reject the whole config and refuse to start.
+            continue;
+        };
+        if domain == "localhost" {
+            domains.push(domain);
         } else {
-            let cleaned = item
-                .trim_start_matches("*.")
-                .trim_start_matches('.')
-                .to_string();
-            if !cleaned.is_empty() {
-                domain_suffixes.push(cleaned);
-            }
+            domain_suffixes.push(domain);
         }
     }
 
@@ -748,6 +763,55 @@ fn classify_rule_list(entries: &[String]) -> ClassifiedRules {
         domain_suffixes,
         ip_cidrs,
     }
+}
+
+/// Returns a canonical `ip/prefix` string or `None` when the entry is not a valid CIDR.
+fn normalize_cidr(item: &str) -> Option<String> {
+    let (ip_part, prefix_part) = item.split_once('/')?;
+    let ip = ip_part
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+        .ok()?;
+    let prefix = prefix_part.trim().parse::<u8>().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    if prefix > max {
+        return None;
+    }
+    Some(format!("{ip}/{prefix}"))
+}
+
+/// Normalizes user-entered domain rules: strips scheme, path, port and wildcard
+/// prefixes. Returns `None` for entries that cannot be a domain name.
+fn normalize_rule_domain(item: &str) -> Option<String> {
+    let mut value = item.trim();
+    if let Some(idx) = value.find("://") {
+        value = &value[idx + 3..];
+    }
+    if let Some(idx) = value.find(|c| c == '/' || c == '?' || c == '#') {
+        value = &value[..idx];
+    }
+    if let Some(idx) = value.rfind('@') {
+        value = &value[idx + 1..];
+    }
+    if let Some((host, port)) = value.rsplit_once(':') {
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            value = host;
+        }
+    }
+    let cleaned = value
+        .trim_start_matches("*.")
+        .trim_start_matches('.')
+        .trim_end_matches('.');
+    if cleaned.is_empty()
+        || !cleaned
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_' || !c.is_ascii())
+        || cleaned.contains("..")
+    {
+        return None;
+    }
+    Some(cleaned.to_string())
 }
 
 /// Builds a clean, validated sing-box v1.14 JSON configuration.

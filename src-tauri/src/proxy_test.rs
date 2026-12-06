@@ -33,20 +33,27 @@ fn pct_encode(s: &str) -> String {
 }
 
 fn build_socks5_url(proxy: &ProxyItem, scheme: &str) -> String {
+    // IPv6 literals must be wrapped in brackets inside a URL authority.
+    let bare_host = proxy.host.trim().trim_start_matches('[').trim_end_matches(']');
+    let host = if bare_host.contains(':') {
+        format!("[{bare_host}]")
+    } else {
+        bare_host.to_string()
+    };
     match (&proxy.username, &proxy.password) {
         (Some(user), Some(pass)) if !user.is_empty() => {
             format!(
                 "{scheme}://{}:{}@{}:{}",
                 pct_encode(user),
                 pct_encode(pass),
-                proxy.host,
+                host,
                 proxy.port
             )
         }
         (Some(user), None) if !user.is_empty() => {
-            format!("{scheme}://{}@{}:{}", pct_encode(user), proxy.host, proxy.port)
+            format!("{scheme}://{}@{}:{}", pct_encode(user), host, proxy.port)
         }
-        _ => format!("{scheme}://{}:{}", proxy.host, proxy.port),
+        _ => format!("{scheme}://{}:{}", host, proxy.port),
     }
 }
 

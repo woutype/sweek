@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* The app switches themes via html.dark / html.light (incl. manual override),
+   so `dark:` utilities must follow that class instead of the OS media query. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   --bg-shell: #0d0d11;
   --bg-sidebar: rgba(16, 16, 22, 0.94);

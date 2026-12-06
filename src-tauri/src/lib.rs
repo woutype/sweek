@@ -116,6 +116,9 @@ impl WindowBoundsDebouncer {
                 tokio::time::sleep(std::time::Duration::from_millis(450)).await;
                 scheduled.store(false, std::sync::atomic::Ordering::Release);
                 if let Some(window) = app.get_webview_window("main") {
+                    if is_window_minimized(&window) {
+                        return;
+                    }
                     let bounds = collect_window_bounds(&window);
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         storage::save_window_bounds(bounds);
@@ -318,27 +321,8 @@ async fn close_all_connections(core_mgr: State<'_, CoreManager>) -> Result<(), S
 }
 
 #[tauri::command]
-fn update_tray_state(state: String, tray_state: State<TrayState>, app: AppHandle) {
-    let (label, enabled, tooltip, is_connected) = match state.as_str() {
-        "connected" => ("Выключить VPN", true, "Sweek — Подключено", true),
-        "connecting" => ("Подключение...", false, "Sweek — Подключение...", false),
-        _ => ("Включить VPN", true, "Sweek — Отключено", false),
-    };
-
-    let _ = tray_state.toggle_item.set_text(label);
-    let _ = tray_state.toggle_item.set_enabled(enabled);
-
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_tooltip(Some(tooltip));
-        let icon = if is_connected {
-            tray_state.connected_icon.clone()
-        } else {
-            tray_state.idle_icon.clone()
-        };
-        if let Some(img) = icon {
-            let _ = tray.set_icon(Some(img));
-        }
-    }
+fn update_tray_state(state: String, app: AppHandle) {
+    apply_tray_state_ui(&app, &state);
 }
 
 pub struct KeepAliveInTray(std::sync::atomic::AtomicBool);
@@ -391,7 +375,19 @@ fn collect_window_bounds(window: &tauri::WebviewWindow) -> WindowBounds {
     }
 }
 
+/// Minimized windows report bogus geometry (Windows: x/y = -32000, size 0x0),
+/// which must not overwrite the saved bounds.
+fn is_window_minimized(window: &tauri::WebviewWindow) -> bool {
+    if window.is_minimized().unwrap_or(false) {
+        return true;
+    }
+    matches!(window.outer_position(), Ok(p) if p.x <= -30000 || p.y <= -30000)
+}
+
 fn persist_current_window_bounds(window: &tauri::WebviewWindow, immediate: bool) {
+    if is_window_minimized(window) {
+        return;
+    }
     if immediate {
         let bounds = collect_window_bounds(window);
         if let Some(debouncer) = window.app_handle().try_state::<WindowBoundsDebouncer>() {
@@ -581,9 +577,19 @@ pub fn run() {
                     persist_current_window_bounds(&ww, false);
                 }
             }
-            WindowEvent::CloseRequested { .. } => {
+            WindowEvent::CloseRequested { api, .. } => {
                 if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
                     persist_current_window_bounds(&ww, true);
+                    // Alt+F4 / taskbar "Close" must respect "minimize to tray" just like
+                    // the title-bar button does. Explicit exit (tray "Quit", updater)
+                    // goes through app.exit() and does not reach this branch.
+                    if storage::load_app_data().settings.minimize_to_tray {
+                        api.prevent_close();
+                        if let Some(keep_alive) = window.app_handle().try_state::<KeepAliveInTray>() {
+                            keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        let _ = ww.hide();
+                    }
                 }
             }
             _ => {}

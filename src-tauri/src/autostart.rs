@@ -17,6 +17,12 @@ pub fn sync_autostart(enabled: bool) {
 
     #[cfg(target_os = "linux")]
     {
+        // Inside an AppImage `current_exe` points to a temporary mount
+        // (/tmp/.mount_XXXX) that disappears after exit; use the AppImage itself.
+        let exe = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .unwrap_or(exe);
         if let Some(base) = directories::BaseDirs::new() {
             let autostart_dir = base.config_dir().join("autostart");
             let desktop_file = autostart_dir.join("sweek.desktop");
