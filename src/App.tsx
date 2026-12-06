@@ -19,14 +19,15 @@ import {
   applyPendingUpdate,
   checkForUpdate,
   closeWindow,
+  getCoreStatus,
   installUpdate,
   loadAppData,
   minimizeWindow,
   onCoreStopped,
-  onCoreTraffic,
   onTrayToggleConnect,
   onUpdateProgress,
   saveAppData,
+  setWindowCompactMode,
   startCore,
   stopCore,
   subscribeWindowState,
@@ -34,8 +35,14 @@ import {
   toggleMaximizeWindow,
   updateTrayState,
 } from "./utils/tauri";
+import {
+  disposeTrafficListener,
+  ensureTrafficListener,
+  resetTotalTraffic,
+  setLiveStatsHidden,
+  syncLiveStatsConnection,
+} from "./utils/liveStats";
 
-const INITIAL_HISTORY = Array(24).fill(0);
 const THEME_CACHE_KEY = "sweek_theme_cache";
 
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
@@ -78,23 +85,23 @@ export function App() {
   const settleTimerRef = useRef<number | null>(null);
 
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
-  const [sessionSeconds, setSessionSeconds] = useState(0);
-  const [downHistory, setDownHistory] = useState<number[]>(INITIAL_HISTORY);
-  const [upHistory, setUpHistory] = useState<number[]>(INITIAL_HISTORY);
-  const [totalDown, setTotalDown] = useState(0);
-  const [totalUp, setTotalUp] = useState(0);
 
   const [toast, setToast] = useState<{ text: string; closing: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toastCloseTimerRef = useRef<number | null>(null);
 
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
+  const [compactMode, setCompactMode] = useState(false);
+  const [compactMorphing, setCompactMorphing] = useState(false);
+  const savedWindowSizeRef = useRef<{ width: number; height: number } | undefined>(undefined);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const updateVersionRef = useRef<string | undefined>(undefined);
   const reloadCoreTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
   const toggleConnectRef = useRef<() => void>(() => {});
   const latestDataRef = useRef<AppData>(data);
 
-  /** Updates React state AND immediately commits to disk (atomic write in Rust). */
+  /** Updates React state AND schedules debounced atomic write to disk. */
   const mutateAndPersist = useCallback((updater: (prev: AppData) => AppData) => {
     setData((prev) => {
       const next = updater(prev);
@@ -104,13 +111,21 @@ export function App() {
       } catch {
         // ignore
       }
-      void saveAppData(next);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void saveAppData(latestDataRef.current);
+      }, 300);
       return next;
     });
   }, []);
 
   const showToast = (text: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    if (toastCloseTimerRef.current) {
+      window.clearTimeout(toastCloseTimerRef.current);
+      toastCloseTimerRef.current = null;
+    }
     setToast({ text, closing: false });
     toastTimerRef.current = window.setTimeout(() => {
       dismissToast();
@@ -118,8 +133,10 @@ export function App() {
   };
 
   const dismissToast = () => {
+    if (toastCloseTimerRef.current) window.clearTimeout(toastCloseTimerRef.current);
     setToast((prev) => (prev ? { ...prev, closing: true } : null));
-    window.setTimeout(() => {
+    toastCloseTimerRef.current = window.setTimeout(() => {
+      toastCloseTimerRef.current = null;
       setToast(null);
     }, 160);
   };
@@ -132,9 +149,9 @@ export function App() {
     }, 230);
   };
 
-  // Load persisted state from disk on startup
+  // Load persisted state from disk and sync live core status on startup
   useEffect(() => {
-    void loadAppData().then((loadedData) => {
+    void Promise.all([loadAppData(), getCoreStatus()]).then(([loadedData, startedAtMs]) => {
       const validTab: TabId =
         loadedData.settings?.lastTab === "proxies" ||
         loadedData.settings?.lastTab === "requests" ||
@@ -157,6 +174,10 @@ export function App() {
         localStorage.setItem(THEME_CACHE_KEY, hydrated.settings.theme);
       } catch {
         // ignore
+      }
+      if (startedAtMs != null) {
+        syncLiveStatsConnection("connected", startedAtMs);
+        setConnectionState("connected");
       }
       setData(hydrated);
       setLoaded(true);
@@ -238,19 +259,23 @@ export function App() {
     return () => cleanup?.();
   }, []);
 
+  // Pause infinite CSS animations and live stats UI updates when hidden/minimized
+  useEffect(() => {
+    const syncVisibility = () => {
+      document.documentElement.classList.toggle("app-hidden", document.hidden);
+      setLiveStatsHidden(document.hidden);
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, []);
+
   // Subscribe to real sing-box Clash API traffic & unexpected core stops
   useEffect(() => {
-    let unlistenTraffic: (() => void) | undefined;
     let unlistenStopped: (() => void) | undefined;
-
-    void onCoreTraffic((sample) => {
-      setDownHistory((prev) => [...prev.slice(1), sample.down]);
-      setUpHistory((prev) => [...prev.slice(1), sample.up]);
-      setTotalDown((t) => t + sample.down);
-      setTotalUp((t) => t + sample.up);
-    }).then((fn) => {
-      unlistenTraffic = fn;
-    });
+    ensureTrafficListener();
 
     void onCoreStopped(() => {
       setConnectionState("disconnected");
@@ -260,7 +285,7 @@ export function App() {
     });
 
     return () => {
-      unlistenTraffic?.();
+      disposeTrafficListener();
       unlistenStopped?.();
     };
   }, []);
@@ -294,16 +319,7 @@ export function App() {
   }, [data.settings.theme]);
 
   useEffect(() => {
-    if (connectionState !== "connected") {
-      setSessionSeconds(0);
-      setDownHistory(INITIAL_HISTORY);
-      setUpHistory(INITIAL_HISTORY);
-      return;
-    }
-    const interval = window.setInterval(() => {
-      setSessionSeconds((s) => s + 1);
-    }, 1000);
-    return () => window.clearInterval(interval);
+    syncLiveStatsConnection(connectionState);
   }, [connectionState]);
 
   const activeProxy = useMemo(
@@ -333,6 +349,10 @@ export function App() {
 
   const prevSignatureRef = useRef(coreConfigSignature);
   useEffect(() => {
+    if (!loaded) {
+      prevSignatureRef.current = coreConfigSignature;
+      return;
+    }
     if (prevSignatureRef.current === coreConfigSignature) return;
     prevSignatureRef.current = coreConfigSignature;
 
@@ -345,7 +365,14 @@ export function App() {
         showToast(String(err));
       });
     }, 350);
-  }, [coreConfigSignature, connectionState, activeProxy, data.settings]);
+
+    return () => {
+      if (reloadCoreTimerRef.current) {
+        window.clearTimeout(reloadCoreTimerRef.current);
+        reloadCoreTimerRef.current = null;
+      }
+    };
+  }, [loaded, coreConfigSignature, connectionState, activeProxy, data.settings]);
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -399,8 +426,7 @@ export function App() {
   const handleToggleConnect = async () => {
     if (connectionState === "connected" || connectionState === "connecting") {
       setConnectionState("disconnected");
-      setTotalDown(0);
-      setTotalUp(0);
+      resetTotalTraffic();
       await stopCore();
       return;
     }
@@ -447,8 +473,7 @@ export function App() {
     try {
       prevSignatureRef.current = coreConfigSignature;
       await startCore(activeProxy, latestDataRef.current.settings);
-      setTotalDown(0);
-      setTotalUp(0);
+      resetTotalTraffic();
       setConnectionState("connected");
     } catch (err) {
       setConnectionState("disconnected");
@@ -517,7 +542,37 @@ export function App() {
   };
 
   const handleTestAll = async () => {
-    await Promise.all(data.proxies.map((p) => handleTestProxy(p)));
+    const queue = [...data.proxies];
+    const concurrency = Math.min(4, queue.length);
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (next) {
+          await handleTestProxy(next);
+        }
+      }
+    });
+    await Promise.all(workers);
+  };
+
+  const handleToggleCompactMode = () => {
+    if (compactMorphing) return;
+    const nextCompact = !compactMode;
+    setCompactMorphing(true);
+
+    window.setTimeout(() => {
+      void setWindowCompactMode(nextCompact, savedWindowSizeRef.current).then((prev) => {
+        if (nextCompact && prev) {
+          savedWindowSizeRef.current = prev;
+        }
+        setCompactMode(nextCompact);
+        window.requestAnimationFrame(() => {
+          window.setTimeout(() => {
+            setCompactMorphing(false);
+          }, 30);
+        });
+      });
+    }, 170);
   };
 
   if (!loaded) {
@@ -532,19 +587,27 @@ export function App() {
 
   return (
     <div
-      className={`app-shell w-screen h-screen overflow-hidden flex ${
-        isMaximized ? "rounded-none border-transparent" : "rounded-[26px]"
+      className={`app-shell w-screen h-screen overflow-hidden flex transition-opacity duration-200 ${
+        isMaximized && !compactMode ? "rounded-none border-transparent" : "rounded-[26px]"
       } ${isSettling ? "animate-shell-settle" : ""} ${
         windowExiting ? "opacity-0 scale-[0.96]" : "opacity-100 scale-100"
       }`}
     >
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        expanded={sidebarExpanded}
-        onToggleExpand={() => updateSettings({ sidebarExpanded: !sidebarExpanded })}
-        connectionState={connectionState}
-      />
+      {!compactMode && (
+        <div
+          className={`shrink-0 flex transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            compactMorphing ? "-translate-x-5 opacity-0" : "translate-x-0 opacity-100"
+          }`}
+        >
+          <Sidebar
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            expanded={sidebarExpanded}
+            onToggleExpand={() => updateSettings({ sidebarExpanded: !sidebarExpanded })}
+            connectionState={connectionState}
+          />
+        </div>
+      )}
 
       <div
         className="relative z-10 flex-1 flex flex-col min-w-0 h-full"
@@ -555,35 +618,46 @@ export function App() {
           subtitle={TAB_META[activeTab].subtitle}
           minimizeToTray={data.settings.minimizeToTray}
           isMaximized={isMaximized}
+          compactMode={compactMode}
+          onToggleCompact={handleToggleCompactMode}
           onMinimize={handleWindowMinimize}
           onToggleMaximize={() => void handleWindowToggleMaximize()}
           onClose={handleWindowClose}
         />
 
-        <main key={activeTab} className="flex-1 min-h-0 overflow-hidden animate-tab-enter">
-          {activeTab === "dashboard" && (
+        <main
+          key={`${compactMode ? "compact" : activeTab}`}
+          className={`flex-1 min-h-0 overflow-hidden transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            compactMorphing
+              ? "opacity-0 scale-[0.95] translate-y-1.5"
+              : "opacity-100 scale-100 translate-y-0 animate-tab-enter"
+          }`}
+        >
+          {(compactMode || activeTab === "dashboard") && (
             <Dashboard
               proxies={data.proxies}
               activeProxy={activeProxy}
               connectionState={connectionState}
-              sessionSeconds={sessionSeconds}
-              downHistory={downHistory}
-              upHistory={upHistory}
-              totalDown={totalDown}
-              totalUp={totalUp}
               settings={data.settings}
+              compactMode={compactMode}
               onToggleConnect={() => void handleToggleConnect()}
               onSelectProxy={(activeProxyId) =>
                 mutateAndPersist((prev) => ({ ...prev, activeProxyId }))
               }
-              onGoToProxies={() => setActiveTab("proxies")}
-              onGoToSettings={() => setActiveTab("settings")}
+              onGoToProxies={() => {
+                if (compactMode) handleToggleCompactMode();
+                setActiveTab("proxies");
+              }}
+              onGoToSettings={() => {
+                if (compactMode) handleToggleCompactMode();
+                setActiveTab("settings");
+              }}
               onChangeCaptureMode={(captureMode) => updateSettings({ captureMode })}
               onChangeRoutingMode={(routingMode) => updateSettings({ routingMode })}
             />
           )}
 
-          {activeTab === "proxies" && (
+          {!compactMode && activeTab === "proxies" && (
             <Proxies
               proxies={data.proxies}
               activeProxyId={data.activeProxyId}
@@ -598,7 +672,7 @@ export function App() {
             />
           )}
 
-          {activeTab === "requests" && (
+          {!compactMode && activeTab === "requests" && (
             <Requests
               connectionState={connectionState}
               settings={data.settings}
@@ -612,7 +686,7 @@ export function App() {
             />
           )}
 
-          {activeTab === "settings" && (
+          {!compactMode && activeTab === "settings" && (
             <Settings
               settings={data.settings}
               onUpdateSettings={updateSettings}

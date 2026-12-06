@@ -236,7 +236,14 @@ pub async fn download_and_install_update(
     }
 
     let total_len = resp.content_length();
-    let mut bytes: Vec<u8> = Vec::with_capacity(total_len.unwrap_or(0) as usize);
+    let temp_dir = std::env::temp_dir().join("sweek-update");
+    let _ = fs::create_dir_all(&temp_dir);
+    let file_path = temp_dir.join(asset_name);
+    let file = fs::File::create(&file_path)
+        .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?;
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+
+    let mut downloaded_bytes: usize = 0;
     let mut last_emit = Instant::now();
     let mut last_percent: u8 = 0;
 
@@ -245,11 +252,17 @@ pub async fn download_and_install_update(
         emit_update_progress(app, "error", last_percent, msg.clone());
         msg
     })? {
-        bytes.extend_from_slice(&chunk);
+        use std::io::Write;
+        writer.write_all(&chunk).map_err(|e| {
+            let msg = format!("Не удалось записать файл обновления: {e}");
+            emit_update_progress(app, "error", last_percent, msg.clone());
+            msg
+        })?;
+        downloaded_bytes += chunk.len();
 
         let percent = match total_len {
             Some(total) if total > 0 => {
-                ((bytes.len() as f64 / total as f64) * 100.0).min(99.0) as u8
+                ((downloaded_bytes as f64 / total as f64) * 100.0).min(99.0) as u8
             }
             _ => (last_percent + 1).min(95),
         };
@@ -257,7 +270,7 @@ pub async fn download_and_install_update(
         if percent != last_percent || last_emit.elapsed() >= Duration::from_millis(120) {
             last_percent = percent;
             last_emit = Instant::now();
-            let downloaded_mb = bytes.len() as f64 / (1024.0 * 1024.0);
+            let downloaded_mb = downloaded_bytes as f64 / (1024.0 * 1024.0);
             let msg = match total_len {
                 Some(total) if total > 0 => {
                     let total_mb = total as f64 / (1024.0 * 1024.0);
@@ -269,11 +282,11 @@ pub async fn download_and_install_update(
         }
     }
 
-    let temp_dir = std::env::temp_dir().join("sweek-update");
-    let _ = fs::create_dir_all(&temp_dir);
-    let file_path = temp_dir.join(asset_name);
-    fs::write(&file_path, &bytes)
+    use std::io::Write;
+    writer
+        .flush()
         .map_err(|e| format!("Не удалось сохранить файл обновления: {e}"))?;
+    drop(writer);
 
     if let Some(pending) = app.try_state::<PendingUpdateState>() {
         if let Ok(mut guard) = pending.0.lock() {
@@ -283,7 +296,7 @@ pub async fn download_and_install_update(
 
     logs.push(format!(
         "[Updater] Загрузка завершена ({} КБ), готово к перезапуску",
-        bytes.len() / 1024
+        downloaded_bytes / 1024
     ));
     emit_update_progress(
         app,

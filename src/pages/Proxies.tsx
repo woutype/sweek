@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BoltIcon,
   EditIcon,
@@ -38,6 +38,15 @@ export function Proxies({
   const [menuClosingId, setMenuClosingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const menuTimerRef = useRef<number | null>(null);
+  const deleteTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      if (menuTimerRef.current) window.clearTimeout(menuTimerRef.current);
+      for (const t of deleteTimersRef.current) window.clearTimeout(t);
+      deleteTimersRef.current = [];
+    };
+  }, []);
 
   const anyTesting = Object.values(testingIds).some(Boolean);
 
@@ -70,7 +79,7 @@ export function Proxies({
   const handleAnimatedDelete = (id: string) => {
     closeContextMenu();
     setDeletingIds((prev) => ({ ...prev, [id]: true }));
-    window.setTimeout(() => {
+    const t = window.setTimeout(() => {
       onDeleteProxy(id);
       setDeletingIds((prev) => {
         const copy = { ...prev };
@@ -78,6 +87,7 @@ export function Proxies({
         return copy;
       });
     }, 175);
+    deleteTimersRef.current.push(t);
   };
 
   return (

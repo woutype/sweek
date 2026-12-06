@@ -19,17 +19,15 @@ import {
   RoutingMode,
 } from "../types";
 import { TrafficGraph } from "../components/TrafficGraph";
+import { formatBytes } from "../utils/proxyParser";
+import { useLiveStats } from "../utils/liveStats";
 
 interface DashboardProps {
   proxies: ProxyItem[];
   activeProxy: ProxyItem | null;
   connectionState: ConnectionState;
-  sessionSeconds: number;
-  downHistory: number[];
-  upHistory: number[];
-  totalDown: number;
-  totalUp: number;
   settings: AppSettings;
+  compactMode?: boolean;
   onToggleConnect: () => void;
   onSelectProxy: (id: string) => void;
   onGoToProxies: () => void;
@@ -49,12 +47,8 @@ export function Dashboard({
   proxies,
   activeProxy,
   connectionState,
-  sessionSeconds,
-  downHistory,
-  upHistory,
-  totalDown,
-  totalUp,
   settings,
+  compactMode = false,
   onToggleConnect,
   onSelectProxy,
   onGoToProxies,
@@ -62,20 +56,225 @@ export function Dashboard({
   onChangeCaptureMode,
   onChangeRoutingMode,
 }: DashboardProps) {
+  const { sessionSeconds, downHistory, upHistory, totalDown, totalUp } = useLiveStats();
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const isConnected = connectionState === "connected";
   const isConnecting = connectionState === "connecting";
+  const downSpeed = downHistory[downHistory.length - 1] ?? 0;
+  const upSpeed = upHistory[upHistory.length - 1] ?? 0;
 
   return (
-    <div className="h-full overflow-y-auto px-6 pb-6 pt-1">
-      {/* 4:3 Bento Grid Layout */}
-      <div className="grid grid-cols-12 gap-4 h-full min-h-[490px]">
-        {/* Left Bento Column (5 cols): Hero Connect Orb Card */}
-        <div
-          className="col-span-5 glass-card rounded-[28px] p-6 flex flex-col items-center justify-between relative overflow-hidden animate-card-enter"
-          style={{ animationDelay: "0ms" }}
-        >
+    <div className={`h-full overflow-y-auto ${compactMode ? "px-4 pb-4 pt-1" : "px-6 pb-6 pt-1"}`}>
+      {compactMode ? (
+        /* Phone-style vertical column filling the compact window */
+        <div className="flex flex-col gap-3 h-full min-h-[480px]">
+          {/* 1. Compact Connect / Disconnect Card */}
+          <div
+            className="flex-1 min-h-[210px] glass-card rounded-[26px] p-5 flex flex-col items-center justify-between relative overflow-hidden animate-card-enter"
+            style={{ animationDelay: "0ms" }}
+          >
+            <div
+              className={`pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 w-48 h-48 rounded-full blur-3xl transition-opacity duration-500 ${
+                isConnected ? "bg-violet-500/20 opacity-100" : "bg-violet-500/8 opacity-40"
+              }`}
+            />
+
+            <div className="relative z-10 flex items-center justify-between w-full">
+              <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.05] border border-[var(--border-glass)]">
+                <span className="relative flex h-2 w-2">
+                  {isConnected && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex rounded-full h-2 w-2 ${
+                      isConnected
+                        ? "bg-emerald-400"
+                        : isConnecting
+                          ? "bg-violet-400 animate-pulse"
+                          : "bg-zinc-500"
+                    }`}
+                  />
+                </span>
+                <span className="text-[11.5px] font-semibold">
+                  {isConnected ? "Защищено" : isConnecting ? "Подключение..." : "Отключено"}
+                </span>
+              </div>
+              <span className="text-[13px] font-bold font-mono tracking-wider text-[var(--text-secondary)]">
+                {formatDuration(sessionSeconds)}
+              </span>
+            </div>
+
+            <div className="relative flex items-center justify-center my-1">
+              {isConnecting && (
+                <span className="absolute w-32 h-32 rounded-full border-2 border-violet-400/55 animate-pulse-ring" />
+              )}
+              {isConnected && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute w-32 h-32 rounded-full bg-violet-500/35 blur-2xl animate-aura-breathe"
+                />
+              )}
+              <div
+                className={`p-2 rounded-full border transition-colors duration-300 ${
+                  isConnected
+                    ? "border-violet-400/40 bg-violet-500/10"
+                    : "border-[var(--border-glass)] bg-white/[0.02]"
+                } ${!isConnecting ? "animate-orb-float" : ""}`}
+              >
+                <button
+                  type="button"
+                  onClick={onToggleConnect}
+                  className={`group relative w-28 h-28 rounded-full flex flex-col items-center justify-center gap-1.5 transition-all duration-200 hover:scale-[1.03] active:scale-[0.93] cursor-pointer border ${
+                    isConnected
+                      ? "bg-gradient-to-br from-violet-500 via-purple-600 to-indigo-700 border-violet-300/45 text-white shadow-[0_12px_28px_rgba(109,40,217,0.38)]"
+                      : isConnecting
+                        ? "bg-violet-500/25 border-violet-400/50 text-violet-200"
+                        : "bg-white/[0.05] border-white/15 hover:border-violet-400/45 hover:bg-white/[0.09] text-[var(--text-primary)]"
+                  }`}
+                >
+                  {isConnecting ? (
+                    <SpinnerIcon className="w-8 h-8 animate-orbit text-violet-300" />
+                  ) : (
+                    <PowerIcon
+                      className={`w-8 h-8 transition-transform duration-200 group-hover:scale-105 ${
+                        isConnected ? "scale-105 text-white" : "text-violet-400"
+                      }`}
+                    />
+                  )}
+                  <span className="text-[10.5px] font-bold tracking-wider uppercase opacity-95">
+                    {isConnected ? "Отключить" : isConnecting ? "..." : "Подключить"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="relative z-10 text-[11px] text-[var(--text-secondary)] font-mono truncate max-w-full">
+              {activeProxy?.exitIp
+                ? `${activeProxy.country ? `${activeProxy.country} • ` : ""}${activeProxy.exitIp}`
+                : activeProxy
+                  ? `${activeProxy.host}:${activeProxy.port}`
+                  : "Прокси не выбран"}
+            </div>
+          </div>
+
+          {/* 2. Принято / Отдано */}
+          <div
+            className="grid grid-cols-2 gap-2.5 animate-card-enter"
+            style={{ animationDelay: "40ms" }}
+          >
+            <div className="glass-card rounded-2xl px-3.5 py-2.5">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span className="flex items-center gap-1 font-medium">
+                  <span className="text-violet-400">↓</span> Принято
+                </span>
+                <span className="font-mono text-[10.5px] opacity-80">{formatBytes(totalDown)}</span>
+              </div>
+              <div className="text-[14px] font-bold font-mono mt-0.5 truncate">
+                {formatBytes(downSpeed)}/s
+              </div>
+            </div>
+            <div className="glass-card rounded-2xl px-3.5 py-2.5">
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span className="flex items-center gap-1 font-medium">
+                  <span className="text-emerald-400">↑</span> Отдано
+                </span>
+                <span className="font-mono text-[10.5px] opacity-80">{formatBytes(totalUp)}</span>
+              </div>
+              <div className="text-[14px] font-bold font-mono mt-0.5 truncate">
+                {formatBytes(upSpeed)}/s
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Выбор прокси */}
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            style={{ animationDelay: "80ms" }}
+            className="group animate-card-enter glass-card glass-card-interactive rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2.5 text-left cursor-pointer w-full"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--border-accent)] flex items-center justify-center shrink-0">
+                <ProxyIcon className="w-4 h-4 text-violet-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                  Прокси
+                </div>
+                <div className="text-[13px] font-bold truncate">
+                  {activeProxy ? activeProxy.name : "Выбрать прокси"}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeProxy?.latencyMs != null && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+                  {activeProxy.latencyMs} ms
+                </span>
+              )}
+              <ChevronDownIcon className="w-4 h-4 text-[var(--text-secondary)]" />
+            </div>
+          </button>
+
+          {/* 4. Перехват трафика */}
+          <button
+            type="button"
+            onClick={() =>
+              onChangeCaptureMode(settings.captureMode === "tun" ? "system_proxy" : "tun")
+            }
+            style={{ animationDelay: "120ms" }}
+            className="group animate-card-enter glass-card glass-card-interactive rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer text-left w-full"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+                <ShieldIcon className="w-4 h-4 text-violet-400" />
+              </div>
+              <div className="text-[12px] text-[var(--text-secondary)] font-medium truncate">
+                Перехват трафика
+              </div>
+            </div>
+            <span
+              key={settings.captureMode}
+              className="text-[12.5px] font-bold whitespace-nowrap animate-value-swap"
+            >
+              {settings.captureMode === "tun" ? "TUN (Весь ПК)" : "System Proxy"}
+            </span>
+          </button>
+
+          {/* 5. Маршрутизация */}
+          <button
+            type="button"
+            onClick={() =>
+              onChangeRoutingMode(settings.routingMode === "rule" ? "global" : "rule")
+            }
+            style={{ animationDelay: "160ms" }}
+            className="group animate-card-enter glass-card glass-card-interactive rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer text-left w-full"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+                <RouteIcon className="w-4 h-4 text-violet-400" />
+              </div>
+              <div className="text-[12px] text-[var(--text-secondary)] font-medium truncate">
+                Маршрутизация
+              </div>
+            </div>
+            <span
+              key={settings.routingMode}
+              className="text-[12.5px] font-bold whitespace-nowrap animate-value-swap"
+            >
+              {settings.routingMode === "rule" ? "По правилам" : "Глобальный"}
+            </span>
+          </button>
+        </div>
+      ) : (
+        /* 4:3 Bento Grid Layout */
+        <div className="grid grid-cols-12 gap-4 h-full min-h-[490px]">
+          {/* Left Bento Column (5 cols): Hero Connect Orb Card */}
+          <div
+            className="col-span-5 glass-card rounded-[28px] p-6 flex flex-col items-center justify-between relative overflow-hidden animate-card-enter"
+            style={{ animationDelay: "0ms" }}
+          >
           {/* Subtle dynamic internal glow when connected */}
           <div
             className={`pointer-events-none absolute -top-14 left-1/2 -translate-x-1/2 w-56 h-56 rounded-full blur-3xl transition-opacity duration-500 ${
@@ -333,6 +532,7 @@ export function Dashboard({
           </button>
         </div>
       </div>
+      )}
 
       {/* Glass Proxy Picker Modal with smooth enter AND exit */}
       <AnimatedModal

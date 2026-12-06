@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatedModal } from "./AnimatedModal";
 import { CloseIcon, PlusIcon } from "./Icons";
 import { parseRuleEntries } from "../utils/proxyParser";
@@ -24,6 +24,14 @@ export function RuleListDrawer({
 }: RuleListDrawerProps) {
   const [input, setInput] = useState("");
   const [removingSet, setRemovingSet] = useState<Record<string, boolean>>({});
+  const removeTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of removeTimersRef.current) window.clearTimeout(t);
+      removeTimersRef.current = [];
+    };
+  }, []);
 
   const handleAdd = () => {
     const parsed = parseRuleEntries(input);
@@ -40,7 +48,7 @@ export function RuleListDrawer({
 
   const handleRemove = (target: string) => {
     setRemovingSet((prev) => ({ ...prev, [target]: true }));
-    window.setTimeout(() => {
+    const t = window.setTimeout(() => {
       onChange(items.filter((i) => i !== target));
       setRemovingSet((prev) => {
         const copy = { ...prev };
@@ -48,6 +56,7 @@ export function RuleListDrawer({
         return copy;
       });
     }, 150);
+    removeTimersRef.current.push(t);
   };
 
   return (

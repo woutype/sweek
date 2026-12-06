@@ -55,6 +55,7 @@ fn build_proxy_client(proxy_url: &str) -> Result<reqwest::Client, String> {
         reqwest::Proxy::all(proxy_url).map_err(|e| format!("Некорректный адрес прокси: {e}"))?;
     reqwest::Client::builder()
         .proxy(reqwest_proxy)
+        .pool_max_idle_per_host(2)
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(7))
         .build()
@@ -118,13 +119,19 @@ pub async fn test_socks5_proxy(proxy: &ProxyItem) -> ProxyTestResult {
 
 /// Checks current direct/system exit IP & speed (used for Leak Test in Settings).
 pub async fn check_direct_ip() -> ProxyTestResult {
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
+    static DIRECT_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let client = match DIRECT_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(8))
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .ok()
+        })
+        .as_ref()
     {
-        Ok(c) => c,
-        Err(e) => {
+        Some(c) => c,
+        None => {
             return ProxyTestResult {
                 ok: false,
                 latency_ms: None,
@@ -132,7 +139,7 @@ pub async fn check_direct_ip() -> ProxyTestResult {
                 exit_ip: None,
                 country: None,
                 country_code: None,
-                error: Some(format!("Ошибка клиента: {e}")),
+                error: Some("Ошибка клиента".to_string()),
             };
         }
     };

@@ -93,9 +93,52 @@ fn make_connected_tray_icon(base: &Image<'_>) -> Image<'static> {
     Image::new_owned(rgba, w, h)
 }
 
+pub struct AutostartSyncState(Mutex<Option<bool>>);
+
+pub struct WindowBoundsDebouncer {
+    scheduled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl WindowBoundsDebouncer {
+    pub fn new() -> Self {
+        Self {
+            scheduled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub fn schedule(&self, app: AppHandle) {
+        if !self
+            .scheduled
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let scheduled = self.scheduled.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                scheduled.store(false, std::sync::atomic::Ordering::Release);
+                if let Some(window) = app.get_webview_window("main") {
+                    let bounds = collect_window_bounds(&window);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        storage::save_window_bounds(bounds);
+                    })
+                    .await;
+                }
+            });
+        }
+    }
+
+    pub fn flush_now(&self, bounds: WindowBounds) {
+        self.scheduled
+            .store(false, std::sync::atomic::Ordering::Release);
+        storage::save_window_bounds(bounds);
+    }
+}
+
 #[tauri::command]
-fn load_state(logs: State<LogState>) -> AppData {
+fn load_state(logs: State<LogState>, autostart_state: State<AutostartSyncState>) -> AppData {
     let data = storage::load_app_data();
+    if let Ok(mut guard) = autostart_state.0.lock() {
+        *guard = Some(data.settings.autostart);
+    }
     logs.push(format!(
         "[Storage] Восстановлено состояние: прокси={}, режим={}/{}, тема={}",
         data.proxies.len(),
@@ -107,9 +150,31 @@ fn load_state(logs: State<LogState>) -> AppData {
 }
 
 #[tauri::command]
-fn save_state(data: AppData) -> Result<(), String> {
-    autostart::sync_autostart(data.settings.autostart);
-    storage::save_app_data(data)
+async fn save_state(
+    data: AppData,
+    autostart_state: State<'_, AutostartSyncState>,
+) -> Result<(), String> {
+    let next_autostart = data.settings.autostart;
+    let should_sync_autostart = autostart_state
+        .0
+        .lock()
+        .map(|mut g| {
+            let changed = *g != Some(next_autostart);
+            if changed {
+                *g = Some(next_autostart);
+            }
+            changed
+        })
+        .unwrap_or(true);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if should_sync_autostart {
+            autostart::sync_autostart(next_autostart);
+        }
+        storage::save_app_data(data)
+    })
+    .await
+    .map_err(|e| format!("Failed to join save task: {e}"))?
 }
 
 #[tauri::command]
@@ -124,8 +189,14 @@ async fn start_core(
 }
 
 #[tauri::command]
-fn stop_core(core_mgr: State<CoreManager>, logs: State<LogState>) {
-    core_mgr.stop(Some(&logs));
+async fn stop_core(core_mgr: State<'_, CoreManager>, logs: State<'_, LogState>) -> Result<(), String> {
+    core_mgr.stop_async(Some(&logs)).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_core_status(core_mgr: State<CoreManager>) -> Option<u64> {
+    core_mgr.status()
 }
 
 #[tauri::command]
@@ -197,6 +268,39 @@ async fn apply_pending_update(app: AppHandle, logs: State<'_, LogState>) -> Resu
 }
 
 #[tauri::command]
+async fn set_compact_window(
+    compact: bool,
+    prev_width: Option<f64>,
+    prev_height: Option<f64>,
+    window: tauri::WebviewWindow,
+) -> Result<(f64, f64), String> {
+    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+    let current = window
+        .inner_size()
+        .map(|sz| (sz.width as f64 / scale, sz.height as f64 / scale))
+        .unwrap_or((920.0, 690.0));
+
+    if compact {
+        let mut saved = (920.0_f64, 690.0_f64);
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        } else {
+            saved = (current.0.round().max(800.0), current.1.round().max(600.0));
+        }
+
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(340.0, 560.0)));
+        let _ = window.set_size(tauri::LogicalSize::new(368.0, 650.0));
+        Ok(saved)
+    } else {
+        let end_w = prev_width.unwrap_or(920.0).max(800.0);
+        let end_h = prev_height.unwrap_or(690.0).max(600.0);
+        let _ = window.set_size(tauri::LogicalSize::new(end_w, end_h));
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(800.0, 600.0)));
+        Ok((end_w, end_h))
+    }
+}
+
+#[tauri::command]
 async fn get_connections(core_mgr: State<'_, CoreManager>) -> Result<Vec<ConnectionEntry>, String> {
     if let Some(port) = core_mgr.clash_port() {
         Ok(core::fetch_connections(port).await)
@@ -237,27 +341,67 @@ fn update_tray_state(state: String, tray_state: State<TrayState>, app: AppHandle
     }
 }
 
-#[tauri::command]
-fn hide_to_tray(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        persist_current_window_bounds(&window);
-        let _ = window.hide();
+pub struct KeepAliveInTray(std::sync::atomic::AtomicBool);
+
+fn apply_tray_state_ui(app: &AppHandle, state: &str) {
+    let (label, enabled, tooltip, is_connected) = match state {
+        "connected" => ("Выключить VPN", true, "Sweek — Подключено", true),
+        "connecting" => ("Подключение...", false, "Sweek — Подключение...", false),
+        _ => ("Включить VPN", true, "Sweek — Отключено", false),
+    };
+
+    if let Some(tray_state) = app.try_state::<TrayState>() {
+        let _ = tray_state.toggle_item.set_text(label);
+        let _ = tray_state.toggle_item.set_enabled(enabled);
+
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            let _ = tray.set_tooltip(Some(tooltip));
+            let icon = if is_connected {
+                tray_state.connected_icon.clone()
+            } else {
+                tray_state.idle_icon.clone()
+            };
+            if let Some(img) = icon {
+                let _ = tray.set_icon(Some(img));
+            }
+        }
     }
 }
 
-fn persist_current_window_bounds(window: &tauri::WebviewWindow) {
+#[tauri::command]
+fn hide_to_tray(app: AppHandle, keep_alive: State<KeepAliveInTray>) {
+    keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(window) = app.get_webview_window("main") {
+        persist_current_window_bounds(&window, true);
+        let _ = window.close();
+    }
+}
+
+fn collect_window_bounds(window: &tauri::WebviewWindow) -> WindowBounds {
     let maximized = window.is_maximized().unwrap_or(false);
     let size = window.inner_size().ok();
     let pos = window.outer_position().ok();
 
-    let bounds = WindowBounds {
+    WindowBounds {
         width: size.filter(|s| s.width >= 600).map(|s| s.width),
         height: size.filter(|s| s.height >= 450).map(|s| s.height),
         x: pos.map(|p| p.x),
         y: pos.map(|p| p.y),
         maximized,
-    };
-    storage::save_window_bounds(bounds);
+    }
+}
+
+fn persist_current_window_bounds(window: &tauri::WebviewWindow, immediate: bool) {
+    if immediate {
+        let bounds = collect_window_bounds(window);
+        if let Some(debouncer) = window.app_handle().try_state::<WindowBoundsDebouncer>() {
+            debouncer.flush_now(bounds);
+        } else {
+            storage::save_window_bounds(bounds);
+        }
+    } else if let Some(debouncer) = window.app_handle().try_state::<WindowBoundsDebouncer>() {
+        debouncer.schedule(window.app_handle().clone());
+    }
 }
 
 fn restore_window_bounds(app: &AppHandle) {
@@ -286,10 +430,25 @@ fn restore_window_bounds(app: &AppHandle) {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(keep_alive) = app.try_state::<KeepAliveInTray>() {
+        keep_alive.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        return;
+    }
+
+    if let Some(win_cfg) = app.config().app.windows.first() {
+        if let Ok(builder) = tauri::WebviewWindowBuilder::from_config(app, win_cfg) {
+            if let Ok(window) = builder.build() {
+                restore_window_bounds(app);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
     }
 }
 
@@ -298,6 +457,9 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(LogState::new())
         .manage(CoreManager::new())
+        .manage(AutostartSyncState(Mutex::new(None)))
+        .manage(WindowBoundsDebouncer::new())
+        .manage(KeepAliveInTray(std::sync::atomic::AtomicBool::new(false)))
         .manage(updater::PendingUpdateState::default())
         .setup(|app| {
             // Restore saved window size, position, and maximized state
@@ -325,12 +487,62 @@ pub fn run() {
                 .tooltip("Sweek — Отключено")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => {
-                        let _ = app.emit("tray-toggle-connect", ());
+                        if app.get_webview_window("main").is_some() {
+                            let _ = app.emit("tray-toggle-connect", ());
+                        } else {
+                            let app_handle = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let Some(cm) = app_handle.try_state::<CoreManager>() else {
+                                    return;
+                                };
+                                let logs = app_handle.try_state::<LogState>();
+                                if cm.status().is_some() {
+                                    cm.stop_async(logs.as_deref()).await;
+                                    apply_tray_state_ui(&app_handle, "disconnected");
+                                    return;
+                                }
+
+                                let data = storage::load_app_data();
+                                let active_proxy = data
+                                    .active_proxy_id
+                                    .as_deref()
+                                    .and_then(|id| data.proxies.iter().find(|p| p.id == id))
+                                    .cloned();
+
+                                let Some(proxy) = active_proxy else {
+                                    show_main_window(&app_handle);
+                                    return;
+                                };
+
+                                apply_tray_state_ui(&app_handle, "connecting");
+                                let test_res = proxy_test::test_socks5_proxy(&proxy).await;
+                                if !test_res.ok {
+                                    apply_tray_state_ui(&app_handle, "disconnected");
+                                    show_main_window(&app_handle);
+                                    return;
+                                }
+
+                                let Some(ls) = logs else {
+                                    apply_tray_state_ui(&app_handle, "disconnected");
+                                    return;
+                                };
+                                match cm.start(&app_handle, &proxy, &data.settings, &ls).await {
+                                    Ok(()) => apply_tray_state_ui(&app_handle, "connected"),
+                                    Err(_) => {
+                                        apply_tray_state_ui(&app_handle, "disconnected");
+                                        show_main_window(&app_handle);
+                                    }
+                                }
+                            });
+                        }
                     }
                     "show" => show_main_window(app),
                     "quit" => {
+                        if let Some(keep_alive) = app.try_state::<KeepAliveInTray>() {
+                            keep_alive.0.store(false, std::sync::atomic::Ordering::Release);
+                        }
                         if let Some(window) = app.get_webview_window("main") {
-                            persist_current_window_bounds(&window);
+                            persist_current_window_bounds(&window, true);
                         }
                         if let Some(cm) = app.try_state::<CoreManager>() {
                             cm.stop(app.try_state::<LogState>().as_deref());
@@ -366,12 +578,12 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                 if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
-                    persist_current_window_bounds(&ww);
+                    persist_current_window_bounds(&ww, false);
                 }
             }
             WindowEvent::CloseRequested { .. } => {
                 if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
-                    persist_current_window_bounds(&ww);
+                    persist_current_window_bounds(&ww, true);
                 }
             }
             _ => {}
@@ -381,6 +593,7 @@ pub fn run() {
             save_state,
             start_core,
             stop_core,
+            get_core_status,
             test_proxy,
             check_ip,
             get_logs,
@@ -391,16 +604,29 @@ pub fn run() {
             get_connections,
             close_all_connections,
             update_tray_state,
-            hide_to_tray
+            hide_to_tray,
+            set_compact_window
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sweek");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() {
+                let keep_alive = app_handle
+                    .try_state::<KeepAliveInTray>()
+                    .map(|s| s.0.load(std::sync::atomic::Ordering::Acquire))
+                    .unwrap_or(false);
+                if keep_alive {
+                    api.prevent_exit();
+                }
+            }
+        }
+        RunEvent::Exit => {
             if let Some(cm) = app_handle.try_state::<CoreManager>() {
                 cm.stop(None);
             }
         }
+        _ => {}
     });
 }

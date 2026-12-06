@@ -72,6 +72,15 @@ export async function stopCore(): Promise<void> {
   }
 }
 
+export async function getCoreStatus(): Promise<number | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    return await invoke<number | null>("get_core_status");
+  } catch {
+    return null;
+  }
+}
+
 export async function onCoreTraffic(
   handler: (sample: TrafficSample) => void
 ): Promise<() => void> {
@@ -92,11 +101,7 @@ export async function onCoreStopped(handler: () => void): Promise<() => void> {
 
 export async function fetchConnections(): Promise<ConnectionEntry[]> {
   if (!isTauriEnv()) return [];
-  try {
-    return await invoke<ConnectionEntry[]>("get_connections");
-  } catch {
-    return [];
-  }
+  return await invoke<ConnectionEntry[]>("get_connections");
 }
 
 export async function closeAllConnections(): Promise<void> {
@@ -256,4 +261,21 @@ export async function onUpdateProgress(
     handler(event.payload);
   });
   return unlisten;
+}
+
+export async function setWindowCompactMode(
+  compact: boolean,
+  savedSize?: { width: number; height: number }
+): Promise<{ width: number; height: number } | undefined> {
+  if (!isTauriEnv()) return undefined;
+  try {
+    const [w, h] = await invoke<[number, number]>("set_compact_window", {
+      compact,
+      prevWidth: savedSize?.width ?? null,
+      prevHeight: savedSize?.height ?? null,
+    });
+    return { width: w, height: h };
+  } catch {
+    return savedSize ?? { width: 920, height: 690 };
+  }
 }

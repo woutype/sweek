@@ -77,8 +77,10 @@ textarea,
   -webkit-user-select: text;
 }
 
+html,
 body {
   margin: 0;
+  overflow: hidden;
   font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: var(--text-primary);
   background: transparent;
@@ -97,7 +99,6 @@ body {
   background-image: var(--shell-mesh);
   color: var(--text-primary);
   border: 1px solid var(--border-glass);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
   transform: translateZ(0);
   transition:
     background-color 0.28s ease,
@@ -105,6 +106,10 @@ body {
     border-radius 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.18s ease;
+}
+
+.app-shell:not(.rounded-none) {
+  clip-path: inset(0 round 26px);
 }
 
 /* Tactile button helper */
@@ -361,13 +366,11 @@ body {
 
 .animate-tab-enter {
   animation: tab-enter 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-card-enter {
   opacity: 0;
   animation: card-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-card-exit {
@@ -385,18 +388,15 @@ body {
 
 .animate-modal-in {
   animation: modal-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-modal-out {
   animation: modal-out 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-menu-in {
   transform-origin: top right;
   animation: menu-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-menu-out {
@@ -435,7 +435,6 @@ body {
 
 .animate-chip-pop {
   animation: chip-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .animate-chip-out {
@@ -445,4 +444,13 @@ body {
 
 .animate-shell-settle {
   animation: shell-settle 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html.app-hidden .animate-aura-breathe,
+html.app-hidden .animate-orb-float,
+html.app-hidden .animate-pulse-ring,
+html.app-hidden .animate-orbit,
+html.app-hidden .animate-ping,
+html.app-hidden .animate-pulse {
+  animation-play-state: paused !important;
 }

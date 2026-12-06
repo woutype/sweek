@@ -114,19 +114,28 @@ export function Settings({
     }, 150);
   };
 
+  useEffect(() => {
+    const num = Number(portDraft);
+    if (!Number.isInteger(num) || num < 1024 || num > 65535 || num === settings.localPort) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onUpdateSettings({ localPort: num });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [portDraft, settings.localPort, onUpdateSettings]);
+
   const handlePortChange = (raw: string) => {
     const digits = raw.replace(/\D/g, "").slice(0, 5);
     setPortDraft(digits);
-    const num = Number(digits);
-    if (Number.isInteger(num) && num >= 1024 && num <= 65535) {
-      onUpdateSettings({ localPort: num });
-    }
   };
 
   const handlePortBlur = () => {
     const num = Number(portDraft);
     if (!Number.isInteger(num) || num < 1024 || num > 65535) {
       setPortDraft(String(settings.localPort));
+    } else if (num !== settings.localPort) {
+      onUpdateSettings({ localPort: num });
     }
   };
 

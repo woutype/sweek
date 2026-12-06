@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedModal } from "../components/AnimatedModal";
 import {
   BanIcon,
@@ -19,6 +19,8 @@ interface RequestsProps {
   onUpdateSettings: (updater: (prev: AppSettings) => AppSettings) => void;
   onShowToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
+
+const PAGE_SIZE = 150;
 
 function getRootDomain(host: string): string | null {
   const clean = host.trim().toLowerCase();
@@ -47,19 +49,41 @@ export function Requests({
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<ConnectionEntry | null>(null);
   const [ruleInput, setRuleInput] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const [isVisible, setIsVisible] = useState(() =>
+    typeof document !== "undefined" ? !document.hidden : true
+  );
 
   const isConnected = connectionState === "connected";
+
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      setIsVisible(!document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [search]);
 
   const refreshConnections = useCallback(async () => {
     if (!isConnected) {
       setConnections([]);
       return;
     }
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const list = await fetchConnections();
       setConnections(list);
     } catch {
       // Keep last known list if core is momentarily restarting
+    } finally {
+      inFlightRef.current = false;
     }
   }, [isConnected]);
 
@@ -68,11 +92,14 @@ export function Requests({
       setConnections([]);
       return;
     }
-    refreshConnections();
+    if (!isVisible) return;
+    void refreshConnections();
     if (!autoRefresh) return;
-    const timer = window.setInterval(refreshConnections, 1000);
+    const timer = window.setInterval(() => {
+      void refreshConnections();
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [isConnected, autoRefresh, refreshConnections]);
+  }, [isConnected, autoRefresh, isVisible, refreshConnections]);
 
   const handleManualRefresh = async () => {
     if (!isConnected || loading) return;
@@ -296,7 +323,7 @@ export function Requests({
           </div>
 
           <div className="divide-y divide-black/5 dark:divide-white/[0.05] flex-1 min-h-0 overflow-y-auto">
-            {filteredConnections.map((conn) => {
+            {filteredConnections.slice(0, visibleLimit).map((conn) => {
               const ruleStatus = getHostRuleStatus(conn.host);
               const chainLower = (conn.chains[0] || "").toLowerCase();
               const isBlocked =
@@ -401,6 +428,17 @@ export function Requests({
                 </button>
               );
             })}
+            {filteredConnections.length > visibleLimit && (
+              <div className="px-4 py-3 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((v) => v + PAGE_SIZE)}
+                  className="btn-tactile px-4 py-1.5 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Показать ещё ({filteredConnections.length - visibleLimit} скрыто)
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

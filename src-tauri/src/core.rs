@@ -6,12 +6,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+
+fn clash_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn clash_stream_client() -> Option<&'static reqwest::Client> {
+    static STREAM_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    STREAM_CLIENT
+        .get_or_init(|| reqwest::Client::builder().no_proxy().build().ok())
+        .as_ref()
+}
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -45,7 +65,33 @@ struct RunningCore {
     child: Child,
     system_proxy_enabled: bool,
     clash_api_port: u16,
+    started_at_ms: u64,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn stop_running_core(to_stop: Option<RunningCore>) -> bool {
+    if let Some(mut running) = to_stop {
+        running
+            .stop_flag
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if running.system_proxy_enabled {
+            sysproxy::disable_system_proxy();
+        }
+        let _ = running.child.kill();
+        let _ = running.child.wait();
+        true
+    } else {
+        // Defensive cleanup in case System Proxy was left enabled
+        sysproxy::disable_system_proxy();
+        false
+    }
 }
 
 pub struct CoreManager {
@@ -70,32 +116,38 @@ impl CoreManager {
         None
     }
 
-    pub fn is_running(&self) -> bool {
-        self.clash_port().is_some()
+    /// Returns `Some(started_at_ms)` if sing-box is currently running.
+    pub fn status(&self) -> Option<u64> {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(core) = guard.as_mut() {
+                if let Ok(None) = core.child.try_wait() {
+                    return Some(core.started_at_ms);
+                }
+            }
+        }
+        None
     }
 
-    /// Stops sing-box and resets OS System Proxy cleanly.
+    /// Synchronously stops sing-box and resets OS System Proxy (for app exit).
     pub fn stop(&self, logs: Option<&LogState>) {
-        let mut to_stop = None;
-        if let Ok(mut guard) = self.inner.lock() {
-            to_stop = guard.take();
-        }
-
-        if let Some(mut running) = to_stop {
-            running
-                .stop_flag
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            if running.system_proxy_enabled {
-                sysproxy::disable_system_proxy();
-            }
-            let _ = running.child.kill();
-            let _ = running.child.wait();
+        let to_stop = self.inner.lock().ok().and_then(|mut g| g.take());
+        if stop_running_core(to_stop) {
             if let Some(l) = logs {
                 l.push("[Core] Ядро sing-box остановлено, системные настройки очищены");
             }
-        } else {
-            // Defensive cleanup in case System Proxy was left enabled
-            sysproxy::disable_system_proxy();
+        }
+    }
+
+    /// Asynchronously stops sing-box and resets OS System Proxy without blocking UI/async threads.
+    pub async fn stop_async(&self, logs: Option<&LogState>) {
+        let to_stop = self.inner.lock().ok().and_then(|mut g| g.take());
+        let stopped = tokio::task::spawn_blocking(move || stop_running_core(to_stop))
+            .await
+            .unwrap_or(false);
+        if stopped {
+            if let Some(l) = logs {
+                l.push("[Core] Ядро sing-box остановлено, системные настройки очищены");
+            }
         }
     }
 
@@ -107,12 +159,25 @@ impl CoreManager {
         settings: &AppSettings,
         logs: &LogState,
     ) -> Result<(), String> {
-        // Ensure any previous session is stopped first
-        self.stop(None);
+        // Ensure any previous session is stopped first without blocking tokio worker
+        self.stop_async(None).await;
 
         let base_bin = resolve_singbox_binary(app)?;
         let exec_bin = if settings.capture_mode == "tun" {
-            prepare_tun_binary(&base_bin, logs)?
+            let app_clone = app.clone();
+            let base_clone = base_bin.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut buffered_logs = Vec::new();
+                let res = prepare_tun_binary_buffered(&base_clone, &mut buffered_logs);
+                if let Some(ls) = app_clone.try_state::<LogState>() {
+                    for msg in buffered_logs {
+                        ls.push(msg);
+                    }
+                }
+                res
+            })
+            .await
+            .map_err(|e| format!("Ошибка подготовки TUN: {e}"))??
         } else {
             base_bin
         };
@@ -198,10 +263,11 @@ impl CoreManager {
                 };
                 return Err(format!("sing-box завершился с кодом {status}. {hint}"));
             }
-            if TcpStream::connect_timeout(
-                &addr.parse().unwrap(),
+            if tokio::time::timeout(
                 Duration::from_millis(80),
+                tokio::net::TcpStream::connect(&addr),
             )
+            .await
             .is_ok()
             {
                 ready = true;
@@ -218,16 +284,23 @@ impl CoreManager {
             ));
         }
 
-        // Enable OS System Proxy if selected
+        // Enable OS System Proxy if selected (offloaded to blocking pool)
         let mut sys_proxy_on = false;
         if settings.capture_mode == "system_proxy" {
-            if let Err(e) = sysproxy::enable_system_proxy(settings.local_port, settings.lan_bypass) {
+            let local_port = settings.local_port;
+            let lan_bypass = settings.lan_bypass;
+            let res = tokio::task::spawn_blocking(move || {
+                sysproxy::enable_system_proxy(local_port, lan_bypass)
+            })
+            .await
+            .map_err(|e| format!("Ошибка включения системного прокси: {e}"))?;
+
+            if let Err(e) = res {
                 logs.push(format!("[SysProxy] Предупреждение: {e}"));
             } else {
                 sys_proxy_on = true;
                 logs.push(format!(
-                    "[SysProxy] Системный прокси включён на 127.0.0.1:{}",
-                    settings.local_port
+                    "[SysProxy] Системный прокси включён на 127.0.0.1:{local_port}",
                 ));
             }
         } else {
@@ -242,6 +315,7 @@ impl CoreManager {
                 child,
                 system_proxy_enabled: sys_proxy_on,
                 clash_api_port,
+                started_at_ms: now_unix_ms(),
                 stop_flag,
             });
         }
@@ -258,11 +332,7 @@ impl CoreManager {
 
 pub async fn fetch_connections(clash_port: u16) -> Vec<ConnectionEntry> {
     let url = format!("http://127.0.0.1:{clash_port}/connections");
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-    else {
+    let Some(client) = clash_http_client() else {
         return Vec::new();
     };
 
@@ -346,11 +416,7 @@ pub async fn fetch_connections(clash_port: u16) -> Vec<ConnectionEntry> {
 
 pub async fn close_all_connections(clash_port: u16) {
     let url = format!("http://127.0.0.1:{clash_port}/connections");
-    if let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-    {
+    if let Some(client) = clash_http_client() {
         let _ = client.delete(&url).send().await;
     }
 }
@@ -361,26 +427,51 @@ async fn stream_clash_traffic(
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let url = format!("http://127.0.0.1:{clash_port}/traffic");
-    let Ok(client) = reqwest::Client::builder().no_proxy().build() else {
+    let Some(client) = clash_stream_client() else {
         return;
     };
 
-    let Ok(mut resp) = client.get(&url).send().await else {
+    let mut resp_opt = None;
+    for _ in 0..6 {
+        if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(r) = client.get(&url).send().await {
+            resp_opt = Some(r);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    let Some(mut resp) = resp_opt else {
+        if !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(cm) = app.try_state::<CoreManager>() {
+                cm.stop_async(app.try_state::<LogState>().as_deref()).await;
+                let _ = app.emit("core-stopped", ());
+            }
+        }
         return;
     };
+
+    let mut line_buf = String::new();
 
     while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
         match resp.chunk().await {
             Ok(Some(bytes)) => {
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    for line in text.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
+                    line_buf.push_str(text);
+                    while let Some(pos) = line_buf.find('\n') {
+                        let line = line_buf[..pos].trim();
+                        if !line.is_empty() {
+                            if let Ok(sample) = serde_json::from_str::<TrafficPayload>(line) {
+                                let _ = app.emit("core-traffic", sample);
+                            }
                         }
-                        if let Ok(sample) = serde_json::from_str::<TrafficPayload>(trimmed) {
-                            let _ = app.emit("core-traffic", sample);
-                        }
+                        line_buf.drain(..=pos);
+                    }
+                    // Guard against unbounded buffer growth if stream has no newlines
+                    if line_buf.len() > 16 * 1024 {
+                        line_buf.clear();
                     }
                 }
             }
@@ -388,19 +479,17 @@ async fn stream_clash_traffic(
         }
     }
 
-    // If stream ended while we didn't ask to stop, notify UI that core exited
+    // If stream ended while we didn't ask to stop, clean up and notify UI that core exited
     if !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(cm) = app.try_state::<CoreManager>() {
-            if !cm.is_running() {
-                cm.stop(app.try_state::<LogState>().as_deref());
-                let _ = app.emit("core-stopped", ());
-            }
+            cm.stop_async(app.try_state::<LogState>().as_deref()).await;
+            let _ = app.emit("core-stopped", ());
         }
     }
 }
 
 fn pick_free_port() -> Option<u16> {
-    TcpListener::bind("127.0.0.1:0")
+    std::net::TcpListener::bind("127.0.0.1:0")
         .ok()
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port())
@@ -463,7 +552,7 @@ fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
 /// On Linux, TUN creation requires CAP_NET_ADMIN.
 /// Copies sing-box to Sweek's local data dir and grants `cap_net_admin,cap_net_raw,cap_net_bind_service+ep`
 /// via `pkexec setcap` ONCE so Sweek can start/stop TUN cleanly without repeated password prompts.
-fn prepare_tun_binary(base_bin: &Path, logs: &LogState) -> Result<PathBuf, String> {
+fn prepare_tun_binary_buffered(base_bin: &Path, logs: &mut Vec<String>) -> Result<PathBuf, String> {
     #[cfg(target_os = "linux")]
     {
         // If already running as root, base_bin can create TUN directly

@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 
 interface AnimatedModalProps {
   open: boolean;
@@ -19,6 +19,15 @@ export function AnimatedModal({
 }: AnimatedModalProps) {
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -37,7 +46,9 @@ export function AnimatedModal({
   const requestClose = () => {
     if (closing) return;
     setClosing(true);
-    window.setTimeout(() => {
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
       onClose();
     }, 175);
   };
@@ -47,12 +58,17 @@ export function AnimatedModal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        requestClose();
+        setClosing(true);
+        if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null;
+          onClose();
+        }, 175);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [rendered, closing, onClose]);
 
   if (!rendered) return null;
 
@@ -64,6 +80,7 @@ export function AnimatedModal({
       onClick={requestClose}
     >
       <div
+        style={{ backdropFilter: "none", WebkitBackdropFilter: "none" }}
         className={`glass-sheet w-full ${maxWidthClass} rounded-[28px] shadow-2xl ${
           closing ? "animate-modal-out" : "animate-modal-in"
         }`}

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 static STORAGE_LOCK: Mutex<()> = Mutex::new(());
+static CACHED_WINDOW_BOUNDS: Mutex<Option<WindowBounds>> = Mutex::new(None);
 
 /// Returns the data file path.
 /// Portable mode: if a `data` directory or `portable` marker file exists next to the executable,
@@ -32,7 +33,11 @@ pub fn data_file_path() -> PathBuf {
 
 pub fn load_app_data() -> AppData {
     let _guard = STORAGE_LOCK.lock().ok();
-    load_unlocked()
+    let data = load_unlocked();
+    if let Ok(mut cached) = CACHED_WINDOW_BOUNDS.lock() {
+        *cached = data.window.clone();
+    }
+    data
 }
 
 fn load_unlocked() -> AppData {
@@ -57,12 +62,14 @@ fn write_atomic_unlocked(data: &AppData) -> Result<(), String> {
     fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit data file: {e}"))
 }
 
-/// Saves UI state while preserving the latest saved window geometry on disk.
+/// Saves UI state while preserving the latest saved window geometry.
 pub fn save_app_data(mut data: AppData) -> Result<(), String> {
     let _guard = STORAGE_LOCK.lock().ok();
     if data.window.is_none() {
-        let existing = load_unlocked();
-        data.window = existing.window;
+        let cached = CACHED_WINDOW_BOUNDS.lock().ok().and_then(|g| g.clone());
+        data.window = cached.or_else(|| load_unlocked().window);
+    } else if let Ok(mut cached) = CACHED_WINDOW_BOUNDS.lock() {
+        *cached = data.window.clone();
     }
     write_atomic_unlocked(&data)
 }
@@ -86,6 +93,9 @@ pub fn save_window_bounds(bounds: WindowBounds) {
         }
     } else {
         current.window = Some(bounds);
+    }
+    if let Ok(mut cached) = CACHED_WINDOW_BOUNDS.lock() {
+        *cached = current.window.clone();
     }
     let _ = write_atomic_unlocked(&current);
 }

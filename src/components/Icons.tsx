@@ -259,3 +259,23 @@ export function SpinnerIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function CompactViewIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" strokeOpacity="0.55" />
+      <rect x="12.5" y="7.5" width="5" height="9" rx="1.5" fill="currentColor" fillOpacity="0.18" />
+      <path d="M6.5 12h3.5m0 0-1.6-1.6M10 12l-1.6 1.6" />
+    </svg>
+  );
+}
+
+export function ExpandViewIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" />
+      <path d="M9.5 4.5v15" strokeOpacity="0.6" />
+      <path d="M12.5 12h4.5m0 0-1.8-1.8M17 12l-1.8 1.8" />
+    </svg>
+  );
+}
