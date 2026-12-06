@@ -741,6 +741,28 @@ pub fn build_singbox_config(
         }));
     }
 
+    // Never route traffic destined for the active proxy server itself back through the proxy (prevents TUN hairpin loops during proxy tests)
+    let proxy_host = proxy.host.trim();
+    if let Ok(ip) = proxy_host.parse::<std::net::IpAddr>() {
+        let cidr = match ip {
+            std::net::IpAddr::V4(v4) => format!("{v4}/32"),
+            std::net::IpAddr::V6(v6) => format!("{v6}/128"),
+        };
+        route_rules.push(json!({
+            "ip_cidr": [cidr],
+            "outbound": "direct"
+        }));
+    } else if !proxy_host.is_empty() {
+        dns_rules.push(json!({
+            "domain": [proxy_host],
+            "server": "dns-direct"
+        }));
+        route_rules.push(json!({
+            "domain": [proxy_host],
+            "outbound": "direct"
+        }));
+    }
+
     if settings.routing_mode == "rule" {
         // Blacklist -> action: reject
         let bl = classify_rule_list(&settings.blacklist);

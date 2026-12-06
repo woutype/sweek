@@ -329,7 +329,7 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
 
             if let Ok(current_appimage) = std::env::var("APPIMAGE") {
                 let script = format!(
-                    "sleep 1.2 && mv -f \"{}\" \"{}\" && chmod +x \"{}\" && \"{}\" >/dev/null 2>&1 &",
+                    "sleep 1.2 && mv -f \"{}\" \"{}\" && chmod +x \"{}\" && nohup \"{}\" >/dev/null 2>&1 &",
                     file_path.display(),
                     current_appimage,
                     current_appimage,
@@ -351,7 +351,7 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
 
         if asset_name.ends_with(".deb") {
             let script = format!(
-                "sleep 0.8 && pkexec dpkg -i \"{}\" && (sweek >/dev/null 2>&1 &)",
+                "sleep 0.8 && pkexec dpkg -i \"{}\" && nohup sweek >/dev/null 2>&1 &",
                 file_path.display()
             );
             Command::new("sh")
