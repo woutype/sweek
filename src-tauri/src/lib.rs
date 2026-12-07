@@ -1,5 +1,6 @@
 mod autostart;
 mod core;
+mod elevation;
 mod models;
 mod proxy_test;
 mod storage;
@@ -93,7 +94,8 @@ fn make_connected_tray_icon(base: &Image<'_>) -> Image<'static> {
     Image::new_owned(rgba, w, h)
 }
 
-pub struct AutostartSyncState(Mutex<Option<bool>>);
+pub struct AutostartSyncState(Mutex<Option<(bool, bool)>>);
+pub struct AlwaysAdminSyncState(Mutex<Option<bool>>);
 
 pub struct WindowBoundsDebouncer {
     scheduled: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -137,10 +139,17 @@ impl WindowBoundsDebouncer {
 }
 
 #[tauri::command]
-fn load_state(logs: State<LogState>, autostart_state: State<AutostartSyncState>) -> AppData {
+fn load_state(
+    logs: State<LogState>,
+    autostart_state: State<AutostartSyncState>,
+    admin_state: State<AlwaysAdminSyncState>,
+) -> AppData {
     let data = storage::load_app_data();
     if let Ok(mut guard) = autostart_state.0.lock() {
-        *guard = Some(data.settings.autostart);
+        *guard = Some((data.settings.autostart, data.settings.always_admin));
+    }
+    if let Ok(mut guard) = admin_state.0.lock() {
+        *guard = Some(data.settings.always_admin);
     }
     logs.push(format!(
         "[Storage] Восстановлено состояние: прокси={}, режим={}/{}, тема={}",
@@ -156,28 +165,61 @@ fn load_state(logs: State<LogState>, autostart_state: State<AutostartSyncState>)
 async fn save_state(
     data: AppData,
     autostart_state: State<'_, AutostartSyncState>,
+    admin_state: State<'_, AlwaysAdminSyncState>,
 ) -> Result<(), String> {
     let next_autostart = data.settings.autostart;
+    let next_always_admin = data.settings.always_admin;
     let should_sync_autostart = autostart_state
         .0
         .lock()
         .map(|mut g| {
-            let changed = *g != Some(next_autostart);
+            let pair = (next_autostart, next_always_admin);
+            let changed = *g != Some(pair);
             if changed {
-                *g = Some(next_autostart);
+                *g = Some(pair);
+            }
+            changed
+        })
+        .unwrap_or(true);
+
+    let should_sync_admin = admin_state
+        .0
+        .lock()
+        .map(|mut g| {
+            let changed = *g != Some(next_always_admin);
+            if changed {
+                *g = Some(next_always_admin);
             }
             changed
         })
         .unwrap_or(true);
 
     tauri::async_runtime::spawn_blocking(move || {
+        if should_sync_admin {
+            elevation::sync_always_admin(next_always_admin);
+        }
         if should_sync_autostart {
-            autostart::sync_autostart(next_autostart);
+            autostart::sync_autostart(next_autostart, next_always_admin);
         }
         storage::save_app_data(data)
     })
     .await
     .map_err(|e| format!("Failed to join save task: {e}"))?
+}
+
+#[tauri::command]
+fn take_auto_connect() -> bool {
+    elevation::take_auto_connect_flag()
+}
+
+#[tauri::command]
+fn relaunch_as_admin(auto_connect: bool, app: AppHandle) -> Result<(), String> {
+    elevation::relaunch_as_admin(auto_connect)?;
+    if let Some(cm) = app.try_state::<CoreManager>() {
+        cm.stop(None);
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -454,10 +496,21 @@ pub fn run() {
         .manage(LogState::new())
         .manage(CoreManager::new())
         .manage(AutostartSyncState(Mutex::new(None)))
+        .manage(AlwaysAdminSyncState(Mutex::new(None)))
         .manage(WindowBoundsDebouncer::new())
         .manage(KeepAliveInTray(std::sync::atomic::AtomicBool::new(false)))
         .manage(updater::PendingUpdateState::default())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            {
+                let should_elevate = storage::load_app_data().settings.always_admin
+                    && !elevation::is_elevated()
+                    && !std::env::args().any(|a| a == "--elevated-attempt");
+                if should_elevate && elevation::relaunch_as_admin(false).is_ok() {
+                    std::process::exit(0);
+                }
+            }
+
             // Restore saved window size, position, and maximized state
             restore_window_bounds(app.handle());
 
@@ -611,7 +664,9 @@ pub fn run() {
             close_all_connections,
             update_tray_state,
             hide_to_tray,
-            set_compact_window
+            set_compact_window,
+            take_auto_connect,
+            relaunch_as_admin
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sweek");

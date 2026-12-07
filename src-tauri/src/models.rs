@@ -29,6 +29,7 @@ pub struct AppSettings {
     pub theme: String,         // "dark" | "light" | "system"
     pub minimize_to_tray: bool,
     pub autostart: bool,
+    pub always_admin: bool,
     pub sidebar_expanded: bool,
     pub last_tab: String,      // "dashboard" | "proxies" | "settings"
     pub whitelist: Vec<String>,
@@ -46,6 +47,7 @@ impl Default for AppSettings {
             theme: "dark".to_string(),
             minimize_to_tray: true,
             autostart: false,
+            always_admin: false,
             sidebar_expanded: false,
             last_tab: "dashboard".to_string(),
             whitelist: vec![

@@ -81,6 +81,21 @@ export async function getCoreStatus(): Promise<number | null> {
   }
 }
 
+export async function takeAutoConnect(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    return await invoke<boolean>("take_auto_connect");
+  } catch {
+    return false;
+  }
+}
+
+export async function relaunchAsAdmin(autoConnect: boolean): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("relaunch_as_admin", { autoConnect });
+  }
+}
+
 export async function onCoreTraffic(
   handler: (sample: TrafficSample) => void
 ): Promise<() => void> {

@@ -27,11 +27,13 @@ import {
   onCoreStopped,
   onTrayToggleConnect,
   onUpdateProgress,
+  relaunchAsAdmin,
   saveAppData,
   setWindowCompactMode,
   startCore,
   stopCore,
   subscribeWindowState,
+  takeAutoConnect,
   testProxyConnection,
   toggleMaximizeWindow,
   updateTrayState,
@@ -129,6 +131,10 @@ export function App() {
 
   const handleCoreStartError = (err: unknown) => {
     const msg = String(err);
+    if (msg === "NEEDS_ELEVATION") {
+      void relaunchAsAdmin(true).catch((e) => showToast(String(e)));
+      return;
+    }
     if (msg.startsWith("PORT_IN_USE:")) {
       const parts = msg.split(":");
       const port = Number(parts[1]) || 10808;
@@ -204,37 +210,45 @@ export function App() {
 
   // Load persisted state from disk and sync live core status on startup
   useEffect(() => {
-    void Promise.all([loadAppData(), getCoreStatus()]).then(([loadedData, startedAtMs]) => {
-      const validTab: TabId =
-        loadedData.settings?.lastTab === "proxies" ||
-        loadedData.settings?.lastTab === "requests" ||
-        loadedData.settings?.lastTab === "settings"
-          ? loadedData.settings.lastTab
-          : "dashboard";
+    void Promise.all([loadAppData(), getCoreStatus(), takeAutoConnect()]).then(
+      ([loadedData, startedAtMs, autoConnect]) => {
+        const validTab: TabId =
+          loadedData.settings?.lastTab === "proxies" ||
+          loadedData.settings?.lastTab === "requests" ||
+          loadedData.settings?.lastTab === "settings"
+            ? loadedData.settings.lastTab
+            : "dashboard";
 
-      const hydrated: AppData = {
-        proxies: loadedData.proxies ?? [],
-        activeProxyId: loadedData.activeProxyId ?? null,
-        settings: {
-          ...DEFAULT_SETTINGS,
-          ...(loadedData.settings ?? {}),
-          lastTab: validTab,
-        },
-      };
-      latestDataRef.current = hydrated;
-      applyDocumentTheme(hydrated.settings.theme);
-      try {
-        localStorage.setItem(THEME_CACHE_KEY, hydrated.settings.theme);
-      } catch {
-        // ignore
+        const hydrated: AppData = {
+          proxies: loadedData.proxies ?? [],
+          activeProxyId: loadedData.activeProxyId ?? null,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...(loadedData.settings ?? {}),
+            lastTab: validTab,
+          },
+        };
+        latestDataRef.current = hydrated;
+        applyDocumentTheme(hydrated.settings.theme);
+        try {
+          localStorage.setItem(THEME_CACHE_KEY, hydrated.settings.theme);
+        } catch {
+          // ignore
+        }
+        if (startedAtMs != null) {
+          syncLiveStatsConnection("connected", startedAtMs);
+          setConnectionState("connected");
+        }
+        setData(hydrated);
+        setLoaded(true);
+
+        if (autoConnect && startedAtMs == null && hydrated.activeProxyId) {
+          window.setTimeout(() => {
+            toggleConnectRef.current();
+          }, 120);
+        }
       }
-      if (startedAtMs != null) {
-        syncLiveStatsConnection("connected", startedAtMs);
-        setConnectionState("connected");
-      }
-      setData(hydrated);
-      setLoaded(true);
-    });
+    );
   }, []);
 
   // Automatic GitHub Releases update check on launch (if online)

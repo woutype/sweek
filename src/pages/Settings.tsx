@@ -415,6 +415,19 @@ export function Settings({
                   onChange={(autostart) => onUpdateSettings({ autostart })}
                 />
               </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13.5px] font-medium">Всегда от администратора</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Запоминает права в системе для TUN (Windows)
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.alwaysAdmin}
+                  onChange={(alwaysAdmin) => onUpdateSettings({ alwaysAdmin })}
+                />
+              </div>
             </div>
           </section>
         </div>

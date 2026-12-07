@@ -43,6 +43,7 @@ export interface AppSettings {
   theme: ThemeMode;
   minimizeToTray: boolean;
   autostart: boolean;
+  alwaysAdmin: boolean;
   sidebarExpanded: boolean;
   lastTab: TabId;
   whitelist: string[];
@@ -74,6 +75,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   minimizeToTray: true,
   autostart: false,
+  alwaysAdmin: false,
   sidebarExpanded: false,
   lastTab: "dashboard",
   whitelist: ["localhost", "127.0.0.1", "*.local"],

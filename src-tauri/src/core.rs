@@ -162,6 +162,12 @@ impl CoreManager {
         // Ensure any previous session is stopped first without blocking tokio worker
         self.stop_async(None).await;
 
+        #[cfg(target_os = "windows")]
+        if settings.capture_mode == "tun" && !crate::elevation::is_elevated() {
+            logs.push("[TUN] Требуются права администратора — запрос UAC...".to_string());
+            return Err("NEEDS_ELEVATION".to_string());
+        }
+
         if !is_port_available(settings.local_port) {
             let suggested = suggest_free_port(settings.local_port);
             logs.push(format!(
