@@ -198,69 +198,123 @@ impl CoreManager {
         };
 
         let clash_api_port = pick_free_port().unwrap_or(19091);
-        let config_json = build_singbox_config(proxy, settings, clash_api_port);
         let config_path = runtime_config_path()?;
-
-        let serialized = serde_json::to_string_pretty(&config_json)
-            .map_err(|e| format!("Ошибка генерации конфига: {e}"))?;
-        fs::write(&config_path, serialized)
-            .map_err(|e| format!("Не удалось записать конфиг sing-box: {e}"))?;
-
-        logs.push(format!(
-            "[Core] Запуск sing-box ({}) -> {}:{} (режим: {}/{})",
-            exec_bin.display(),
-            proxy.host,
-            proxy.port,
-            settings.capture_mode,
-            settings.routing_mode
-        ));
-
-        let mut cmd = Command::new(&exec_bin);
-        cmd.args(["run", "-c"])
-            .arg(&config_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
 
         #[cfg(target_os = "windows")]
         {
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            let bin_for_cleanup = exec_bin.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                cleanup_orphaned_singbox_windows(&bin_for_cleanup);
+            })
+            .await;
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Не удалось запустить sing-box: {e}"))?;
+        let max_attempts = if cfg!(target_os = "windows") && settings.capture_mode == "tun" {
+            2
+        } else {
+            1
+        };
 
-        // Forward stderr & stdout lines into Sweek's kernel log buffer
-        if let Some(stderr) = child.stderr.take() {
-            let app_clone = app.clone();
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(ls) = app_clone.try_state::<LogState>() {
-                        ls.push(format!("[sing-box] {line}"));
+        let mut child_opt: Option<Child> = None;
+        let mut last_exit_err: Option<String> = None;
+        let fallback_iface = format!("SweekTun_{}", std::process::id() % 10000);
+
+        for attempt in 0..max_attempts {
+            let iface_override = if attempt == 1 {
+                logs.push(format!(
+                    "[TUN] Интерфейс SweekTun занят, повторный запуск с {fallback_iface}..."
+                ));
+                Some(fallback_iface.as_str())
+            } else {
+                None
+            };
+
+            let config_json =
+                build_singbox_config_with_iface(proxy, settings, clash_api_port, iface_override);
+            let serialized = serde_json::to_string_pretty(&config_json)
+                .map_err(|e| format!("Ошибка генерации конфига: {e}"))?;
+            fs::write(&config_path, serialized)
+                .map_err(|e| format!("Не удалось записать конфиг sing-box: {e}"))?;
+
+            if attempt == 0 {
+                logs.push(format!(
+                    "[Core] Запуск sing-box ({}) -> {}:{} (режим: {}/{})",
+                    exec_bin.display(),
+                    proxy.host,
+                    proxy.port,
+                    settings.capture_mode,
+                    settings.routing_mode
+                ));
+            }
+
+            let mut cmd = Command::new(&exec_bin);
+            cmd.args(["run", "-c"])
+                .arg(&config_path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            #[cfg(target_os = "windows")]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить sing-box: {e}"))?;
+
+            // Forward stderr & stdout lines into Sweek's kernel log buffer
+            if let Some(stderr) = child.stderr.take() {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if let Some(ls) = app_clone.try_state::<LogState>() {
+                            ls.push(format!("[sing-box] {line}"));
+                        }
                     }
-                }
-            });
-        }
-        if let Some(stdout) = child.stdout.take() {
-            let app_clone = app.clone();
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(ls) = app_clone.try_state::<LogState>() {
-                        ls.push(format!("[sing-box] {line}"));
+                });
+            }
+            if let Some(stdout) = child.stdout.take() {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if let Some(ls) = app_clone.try_state::<LogState>() {
+                            ls.push(format!("[sing-box] {line}"));
+                        }
                     }
-                }
-            });
-        }
+                });
+            }
 
-        // Wait up to ~4s for local mixed port to come up (or catch immediate exit).
-        // TUN startup (interface + routes) can take noticeably longer than plain proxy mode.
-        let addr = format!("127.0.0.1:{}", settings.local_port);
-        let mut ready = false;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(Some(status)) = child.try_wait() {
+            // Wait up to ~4s for local mixed port to come up (or catch immediate exit).
+            let addr = format!("127.0.0.1:{}", settings.local_port);
+            let mut ready = false;
+            let mut exited_status = None;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if let Ok(Some(status)) = child.try_wait() {
+                    exited_status = Some(status);
+                    break;
+                }
+                if matches!(
+                    tokio::time::timeout(
+                        Duration::from_millis(80),
+                        tokio::net::TcpStream::connect(&addr),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                ) {
+                    ready = true;
+                    break;
+                }
+            }
+
+            if ready {
+                child_opt = Some(child);
+                break;
+            }
+
+            if let Some(status) = exited_status {
                 let hint = if settings.capture_mode == "tun" {
                     #[cfg(target_os = "windows")]
                     {
@@ -277,31 +331,28 @@ impl CoreManager {
                 } else {
                     "Проверьте свободен ли локальный порт в Настройках и откройте Логи ядра."
                 };
-                return Err(format!("sing-box завершился с кодом {status}. {hint}"));
-            }
-            // Only a successful connect counts: `timeout(..).is_ok()` alone is also true
-            // when the connection was refused immediately.
-            if matches!(
-                tokio::time::timeout(
-                    Duration::from_millis(80),
-                    tokio::net::TcpStream::connect(&addr),
-                )
-                .await,
-                Ok(Ok(_))
-            ) {
-                ready = true;
-                break;
+                last_exit_err = Some(format!("sing-box завершился с кодом {status}. {hint}"));
+                if attempt + 1 < max_attempts {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "Локальный порт {} не ответил вовремя. Проверьте Логи ядра.",
+                    settings.local_port
+                ));
             }
         }
 
-        if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "Локальный порт {} не ответил вовремя. Проверьте Логи ядра.",
-                settings.local_port
-            ));
-        }
+        let child = match child_opt {
+            Some(c) => c,
+            None => {
+                return Err(last_exit_err
+                    .unwrap_or_else(|| "Не удалось запустить ядро sing-box.".to_string()));
+            }
+        };
 
         // Enable OS System Proxy if selected (offloaded to blocking pool)
         let mut sys_proxy_on = false;
@@ -821,10 +872,25 @@ fn normalize_rule_domain(item: &str) -> Option<String> {
 }
 
 /// Builds a clean, validated sing-box v1.14 JSON configuration.
-pub fn build_singbox_config(
+#[cfg(target_os = "windows")]
+fn cleanup_orphaned_singbox_windows(exec_bin: &Path) {
+    let target = exec_bin.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.ExecutablePath -eq '{target}' }} | \
+         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+pub fn build_singbox_config_with_iface(
     proxy: &ProxyItem,
     settings: &AppSettings,
     clash_api_port: u16,
+    tun_iface_override: Option<&str>,
 ) -> Value {
     // 1. DNS servers
     let mut dns_servers: Vec<Value> = Vec::new();
@@ -867,11 +933,11 @@ pub fn build_singbox_config(
     })];
 
     if settings.capture_mode == "tun" {
-        let iface = if cfg!(target_os = "windows") {
+        let iface = tun_iface_override.unwrap_or(if cfg!(target_os = "windows") {
             "SweekTun"
         } else {
             "sweek0"
-        };
+        });
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
