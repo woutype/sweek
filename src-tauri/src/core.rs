@@ -918,6 +918,12 @@ pub fn build_singbox_config(
         json!({ "action": "sniff" }),
         json!({ "protocol": "dns", "action": "hijack-dns" }),
     ];
+    if settings.block_quic {
+        route_rules.push(json!({
+            "protocol": "quic",
+            "action": "reject"
+        }));
+    }
     let mut dns_rules: Vec<Value> = Vec::new();
 
     if settings.lan_bypass {
@@ -975,6 +981,27 @@ pub fn build_singbox_config(
         }
         if !wl.ip_cidrs.is_empty() {
             route_rules.push(json!({ "ip_cidr": wl.ip_cidrs, "outbound": "direct" }));
+        }
+
+        // Process bypass -> outbound: direct (e.g. Discord.exe, discord)
+        let mut process_names: Vec<String> = Vec::new();
+        let mut process_paths: Vec<String> = Vec::new();
+        for raw in &settings.bypass_apps {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.contains('/') || trimmed.contains('\\') {
+                process_paths.push(trimmed.to_string());
+            } else {
+                process_names.push(trimmed.to_string());
+            }
+        }
+        if !process_names.is_empty() {
+            route_rules.push(json!({ "process_name": process_names, "outbound": "direct" }));
+        }
+        if !process_paths.is_empty() {
+            route_rules.push(json!({ "process_path": process_paths, "outbound": "direct" }));
         }
     }
 

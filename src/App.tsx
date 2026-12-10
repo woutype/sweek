@@ -72,8 +72,10 @@ function computeCoreConfigSignature(data: AppData): string {
     portLocal: s.localPort,
     dns: s.dnsServer,
     lan: s.lanBypass,
+    quic: s.blockQuic,
     wl: s.whitelist,
     bl: s.blacklist,
+    apps: s.bypassApps,
   });
 }
 

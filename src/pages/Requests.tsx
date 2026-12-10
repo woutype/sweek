@@ -42,6 +42,11 @@ function normalizeRuleHost(raw: string): string {
     .replace(/^\.+/, "");
 }
 
+function getProcessBasename(processPath: string): string {
+  const parts = processPath.trim().split(/[/\\]/);
+  return parts[parts.length - 1] || processPath.trim();
+}
+
 export function Requests({
   connectionState,
   settings,
@@ -572,6 +577,34 @@ export function Requests({
                   <span>В чёрный список</span>
                 </button>
               </div>
+
+              {selected.process && (() => {
+                const procName = getProcessBasename(selected.process);
+                const alreadyBypassed = settings.bypassApps.some(
+                  (a) => a.trim().toLowerCase() === procName.toLowerCase()
+                );
+                return (
+                  <button
+                    type="button"
+                    disabled={alreadyBypassed}
+                    onClick={() => {
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        bypassApps: prev.bypassApps.includes(procName)
+                          ? prev.bypassApps
+                          : [procName, ...prev.bypassApps],
+                      }));
+                      onShowToast(`Приложение напрямую: ${procName}`, "success");
+                      requestClose();
+                    }}
+                    className="btn-tactile w-full px-3.5 py-2 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer truncate"
+                  >
+                    {alreadyBypassed
+                      ? `Приложение «${procName}» уже идёт напрямую`
+                      : `Пускать приложение напрямую (${procName})`}
+                  </button>
+                );
+              })()}
 
               {getHostRuleStatus(ruleInput) && (
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">

@@ -26,6 +26,7 @@ pub struct AppSettings {
     pub local_port: u16,
     pub dns_server: String,    // "cloudflare" | "google" | "system"
     pub lan_bypass: bool,
+    pub block_quic: bool,
     pub theme: String,         // "dark" | "light" | "system"
     pub minimize_to_tray: bool,
     pub autostart: bool,
@@ -34,6 +35,7 @@ pub struct AppSettings {
     pub last_tab: String,      // "dashboard" | "proxies" | "settings"
     pub whitelist: Vec<String>,
     pub blacklist: Vec<String>,
+    pub bypass_apps: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -44,6 +46,7 @@ impl Default for AppSettings {
             local_port: 10808,
             dns_server: "cloudflare".to_string(),
             lan_bypass: true,
+            block_quic: false,
             theme: "dark".to_string(),
             minimize_to_tray: true,
             autostart: false,
@@ -56,6 +59,7 @@ impl Default for AppSettings {
                 "*.local".to_string(),
             ],
             blacklist: vec![],
+            bypass_apps: vec![],
         }
     }
 }

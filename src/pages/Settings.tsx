@@ -6,6 +6,7 @@ import {
   CloseIcon,
   LogsIcon,
   RadarIcon,
+  RouteIcon,
   ShieldIcon,
   SpinnerIcon,
 } from "../components/Icons";
@@ -69,7 +70,7 @@ export function Settings({
   updateProgress,
   onApplyPendingUpdate,
 }: SettingsProps) {
-  const [ruleDrawer, setRuleDrawer] = useState<"whitelist" | "blacklist" | null>(null);
+  const [ruleDrawer, setRuleDrawer] = useState<"whitelist" | "blacklist" | "apps" | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [portDraft, setPortDraft] = useState(String(settings.localPort));
@@ -218,6 +219,30 @@ export function Settings({
                 <div className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
                   <span className="text-[12px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.06]">
                     {settings.blacklist.length}
+                  </span>
+                  <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRuleDrawer("apps")}
+                className="group w-full px-4 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.05] active:scale-[0.99] transition-all cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
+                    <RouteIcon className="w-5 h-5 text-emerald-400" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-[13.5px] font-semibold">Приложения (напрямую)</div>
+                    <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                      Исключения по процессу (Discord.exe и др.)
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
+                  <span className="text-[12px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.06]">
+                    {settings.bypassApps.length}
                   </span>
                   <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </div>
@@ -375,6 +400,19 @@ export function Settings({
                   onChange={(lanBypass) => onUpdateSettings({ lanBypass })}
                 />
               </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13.5px] font-medium">Блокировать QUIC (UDP 443)</div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Убирает зависания TCP-прокси без UDP
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.blockQuic}
+                  onChange={(blockQuic) => onUpdateSettings({ blockQuic })}
+                />
+              </div>
             </div>
           </section>
 
@@ -451,6 +489,19 @@ export function Settings({
         items={settings.blacklist}
         accent="blacklist"
         onChange={(blacklist) => onUpdateSettings({ blacklist })}
+        onClose={() => setRuleDrawer(null)}
+      />
+
+      <RuleListDrawer
+        open={ruleDrawer === "apps"}
+        title="Приложения (напрямую)"
+        subtitle="Весь трафик (TCP и UDP) указанных программ пойдёт в обход прокси (режим Rule)"
+        items={settings.bypassApps}
+        accent="whitelist"
+        placeholder="Discord.exe, discord, Telegram.exe..."
+        preserveCase
+        emptyText="Список пуст. Введите имя процесса (например Discord.exe) или путь."
+        onChange={(bypassApps) => onUpdateSettings({ bypassApps })}
         onClose={() => setRuleDrawer(null)}
       />
 

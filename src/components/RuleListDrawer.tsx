@@ -9,6 +9,9 @@ interface RuleListDrawerProps {
   subtitle: string;
   items: string[];
   accent: "whitelist" | "blacklist";
+  placeholder?: string;
+  preserveCase?: boolean;
+  emptyText?: string;
   onChange: (next: string[]) => void;
   onClose: () => void;
 }
@@ -19,6 +22,9 @@ export function RuleListDrawer({
   subtitle,
   items,
   accent,
+  placeholder = "vk.com, *.ru, 192.168.0.0/16...",
+  preserveCase = false,
+  emptyText = "Список пока пуст. Введите домен или IP выше.",
   onChange,
   onClose,
 }: RuleListDrawerProps) {
@@ -38,7 +44,12 @@ export function RuleListDrawer({
   }, []);
 
   const handleAdd = () => {
-    const parsed = parseRuleEntries(input);
+    const parsed = preserveCase
+      ? input
+          .split(/[\n,;]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : parseRuleEntries(input);
     if (parsed.length === 0) return;
     const merged = [...items];
     for (const entry of parsed) {
@@ -98,7 +109,7 @@ export function RuleListDrawer({
                   handleAdd();
                 }
               }}
-              placeholder="vk.com, *.ru, 192.168.0.0/16..."
+              placeholder={placeholder}
               className="flex-1 rounded-full bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
             />
             <button
@@ -122,7 +133,7 @@ export function RuleListDrawer({
           <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 pt-0.5 pb-2">
             {items.length === 0 ? (
               <div className="animate-tab-enter rounded-2xl border border-dashed border-[var(--border-glass)] py-8 text-center text-[12.5px] text-[var(--text-secondary)]">
-                Список пока пуст. Введите домен или IP выше.
+                {emptyText}
               </div>
             ) : (
               <div className="flex flex-wrap gap-2 content-start">

@@ -40,6 +40,7 @@ export interface AppSettings {
   localPort: number;
   dnsServer: DnsServer;
   lanBypass: boolean;
+  blockQuic: boolean;
   theme: ThemeMode;
   minimizeToTray: boolean;
   autostart: boolean;
@@ -48,6 +49,7 @@ export interface AppSettings {
   lastTab: TabId;
   whitelist: string[];
   blacklist: string[];
+  bypassApps: string[];
 }
 
 export interface AppData {
@@ -72,6 +74,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   localPort: 10808,
   dnsServer: "cloudflare",
   lanBypass: true,
+  blockQuic: false,
   theme: "dark",
   minimizeToTray: true,
   autostart: false,
@@ -80,6 +83,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastTab: "dashboard",
   whitelist: ["localhost", "127.0.0.1", "*.local"],
   blacklist: [],
+  bypassApps: [],
 };
 
 export interface UpdateProgress {
