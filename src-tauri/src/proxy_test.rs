@@ -88,10 +88,8 @@ pub async fn test_socks5_proxy(proxy: &ProxyItem) -> ProxyTestResult {
 
         match measure_real_ping(&client).await {
             Ok(ping_ms) => {
-                let (speed_mbps, (exit_ip, country, country_code)) = tokio::join!(
-                    measure_download_speed_mbps(&client),
-                    fetch_exit_ip_info(&client)
-                );
+                let speed_mbps = measure_download_speed_mbps(&client).await;
+                let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
 
                 return ProxyTestResult {
                     ok: true,
@@ -215,32 +213,53 @@ async fn measure_real_ping(client: &reqwest::Client) -> Result<u64, String> {
 }
 
 async fn measure_download_speed_mbps(client: &reqwest::Client) -> Option<f64> {
-    let url = "https://speed.cloudflare.com/__down?bytes=3000000";
+    let url = "https://speed.cloudflare.com/__down?bytes=25000000";
     let mut resp = client.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
 
     let start = Instant::now();
+    let warmup = Duration::from_millis(250);
     let max_duration = Duration::from_millis(2500);
     let mut total_bytes: usize = 0;
+    let mut sustained_bytes: usize = 0;
+    let mut sustained_start: Option<Instant> = None;
 
     while start.elapsed() < max_duration {
         let remaining = max_duration.saturating_sub(start.elapsed());
         match tokio::time::timeout(remaining, resp.chunk()).await {
             Ok(Ok(Some(chunk))) => {
                 total_bytes += chunk.len();
+                let now = Instant::now();
+                if now.duration_since(start) >= warmup {
+                    if sustained_start.is_none() {
+                        sustained_start = Some(now);
+                    } else {
+                        sustained_bytes += chunk.len();
+                    }
+                }
             }
             _ => break,
         }
     }
 
-    let elapsed = start.elapsed().as_secs_f64();
-    if total_bytes == 0 || elapsed <= 0.01 {
+    let (bytes, elapsed) = if let Some(s_start) = sustained_start {
+        let s_elapsed = s_start.elapsed().as_secs_f64();
+        if sustained_bytes > 0 && s_elapsed >= 0.45 {
+            (sustained_bytes, s_elapsed)
+        } else {
+            (total_bytes, start.elapsed().as_secs_f64())
+        }
+    } else {
+        (total_bytes, start.elapsed().as_secs_f64())
+    };
+
+    if bytes == 0 || elapsed <= 0.01 {
         return None;
     }
 
-    let mb_per_sec = (total_bytes as f64) / (1024.0 * 1024.0) / elapsed;
+    let mb_per_sec = (bytes as f64) / (1024.0 * 1024.0) / elapsed;
     Some((mb_per_sec * 100.0).round() / 100.0)
 }
 
