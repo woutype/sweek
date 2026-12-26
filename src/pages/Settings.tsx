@@ -128,16 +128,7 @@ export function Settings({
   }, [settings.localPort]);
 
   const [checkingLeak, setCheckingLeak] = useState(false);
-  const [leakResult, setLeakResult] = useState<{ ok: boolean; text: string } | null>(null);
   const logsScrollRef = useRef<HTMLDivElement | null>(null);
-  const [leakClosing, setLeakClosing] = useState(false);
-  const leakTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (leakTimerRef.current) window.clearTimeout(leakTimerRef.current);
-    };
-  }, []);
 
   // Global hotkey recorder listener
   useEffect(() => {
@@ -211,38 +202,22 @@ export function Settings({
   };
 
   const handleLeakTest = async () => {
-    if (leakTimerRef.current) {
-      window.clearTimeout(leakTimerRef.current);
-      leakTimerRef.current = null;
-    }
     setCheckingLeak(true);
-    setLeakClosing(false);
-    setLeakResult(null);
     try {
       const res = await checkCurrentIp();
       if (res.ok) {
-        setLeakResult({
-          ok: true,
-          text: `Внешний IP: ${res.exitIp ?? "—"} • ${res.country ?? "—"} (${res.latencyMs ?? 0} ms)`,
-        });
+        onShowToast(
+          `Внешний IP: ${res.exitIp ?? "—"} • ${res.country ?? "—"} (${res.latencyMs ?? 0} ms)`,
+          "success"
+        );
       } else {
-        setLeakResult({ ok: false, text: `Ошибка проверки: ${res.error ?? "нет сети"}` });
+        onShowToast(`Ошибка проверки: ${res.error ?? "нет сети"}`, "error");
       }
     } catch (err) {
-      setLeakResult({ ok: false, text: `Ошибка проверки: ${String(err)}` });
+      onShowToast(`Ошибка проверки: ${String(err)}`, "error");
     } finally {
       setCheckingLeak(false);
     }
-  };
-
-  const dismissLeakResult = () => {
-    setLeakClosing(true);
-    if (leakTimerRef.current) window.clearTimeout(leakTimerRef.current);
-    leakTimerRef.current = window.setTimeout(() => {
-      leakTimerRef.current = null;
-      setLeakResult(null);
-      setLeakClosing(false);
-    }, 150);
   };
 
   useEffect(() => {
@@ -376,39 +351,6 @@ export function Settings({
               )}
               Создать ярлык на рабочем столе
             </button>
-
-            {leakResult && (
-              <div
-                style={
-                  leakResult.ok
-                    ? {
-                        backgroundColor: "var(--success-soft)",
-                        borderTop: "2px solid var(--success-border)",
-                        color: "var(--success)",
-                      }
-                    : {
-                        backgroundColor: "var(--danger-soft)",
-                        borderTop: "2px solid var(--danger-border-top)",
-                        color: "var(--danger)",
-                      }
-                }
-                className={`rounded-full pl-4 pr-2.5 py-2 flex items-center justify-between gap-2 text-[12px] font-mono ${
-                  leakClosing ? "animate-chip-out" : "animate-chip-pop"
-                }`}
-              >
-                <span className="selectable-text truncate" title={leakResult.text}>
-                  {leakResult.text}
-                </span>
-                <button
-                  type="button"
-                  onClick={dismissLeakResult}
-                  aria-label="Скрыть результат"
-                  className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/15 cursor-pointer shrink-0"
-                >
-                  <CloseIcon className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
 
             {updateProgress && (
               <div className="glass-card rounded-[28px] p-4 space-y-2.5 animate-card-enter">

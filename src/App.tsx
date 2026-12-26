@@ -1229,11 +1229,13 @@ export function App() {
         {/* Animated Shlak Pill Toast */}
         {toast && (
           <div
-            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] sm:max-w-[540px] rounded-[24px] pl-5 pr-3 py-2.5 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)] text-[13.5px] font-medium leading-snug ${TOAST_STYLES[toast.type]} ${
+            className={`fixed bottom-5 right-5 z-50 w-fit max-w-[calc(100vw-2.5rem)] sm:max-w-[600px] rounded-[24px] pl-5 pr-3 py-2.5 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)] text-[13.5px] font-medium leading-snug ${TOAST_STYLES[toast.type]} ${
               toast.closing ? "animate-chip-out" : "animate-chip-pop"
             }`}
           >
-            <span className="selectable-text min-w-0 break-words">{toast.text}</span>
+            <span className="selectable-text min-w-0 whitespace-normal break-words">
+              {toast.text}
+            </span>
             <button
               type="button"
               onClick={dismissToast}

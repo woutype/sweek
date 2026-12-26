@@ -1696,6 +1696,15 @@ pub fn build_singbox_config_with_iface_and_secret(
         }));
     }
 
+    // Return empty NOERROR for AAAA queries so browsers/OS over TUN or proxy always use IPv4
+    // and never hit ERR_CONNECTION_RESET on IPv4-only proxies, while tun-in still captures
+    // IPv6 traffic to prevent leaks.
+    dns_rules.push(json!({
+        "query_type": ["AAAA"],
+        "action": "predefined",
+        "rcode": "NOERROR"
+    }));
+
     if settings.routing_mode == "rule" {
         // Whitelist -> outbound: direct (+ direct DNS) BEFORE block_ads / blacklist
         let wl = classify_rule_list(&settings.whitelist);
@@ -1764,7 +1773,7 @@ pub fn build_singbox_config_with_iface_and_secret(
         "dns": {
             "servers": dns_servers,
             "rules": dns_rules,
-            "strategy": "prefer_ipv4",
+            "strategy": "ipv4_only",
             "final": "dns-remote"
         },
         "inbounds": inbounds,
@@ -1876,7 +1885,7 @@ mod tests {
         socks.port = 1080;
         let cfg_socks = build_singbox_config_with_iface_and_secret(&socks, &settings, 19091, "sec123", None);
         assert_eq!(cfg_socks["outbounds"][0]["server"], "2001:db8::1");
-        assert_eq!(cfg_socks["dns"]["strategy"], "prefer_ipv4");
+        assert_eq!(cfg_socks["dns"]["strategy"], "ipv4_only");
         assert_eq!(cfg_socks["route"]["find_process"], true);
         assert_eq!(cfg_socks["experimental"]["clash_api"]["secret"], "sec123");
         assert_eq!(
