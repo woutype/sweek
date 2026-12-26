@@ -17,6 +17,111 @@ export const HUD_POSITIONS: {
   { id: "bottom-right", arrow: "↘", label: "Справа", slideHint: "Вылет справа" },
 ];
 
+interface PillSliderProps {
+  label: string;
+  valueText: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (next: number) => void;
+}
+
+function PillSlider({
+  label,
+  valueText,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: PillSliderProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+
+  const updateFromClientX = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const raw = min + ratio * (max - min);
+    const snapped = Math.round((raw - min) / step) * step + min;
+    const clamped = Math.max(min, Math.min(max, snapped));
+    if (clamped !== value) {
+      onChange(clamped);
+    }
+  };
+
+  return (
+    <div
+      ref={trackRef}
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+        updateFromClientX(e.clientX);
+      }}
+      onPointerMove={(e) => {
+        if (!dragging) return;
+        updateFromClientX(e.clientX);
+      }}
+      onPointerUp={(e) => {
+        if (dragging) {
+          setDragging(false);
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      }}
+      onPointerCancel={() => setDragging(false)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+          e.preventDefault();
+          onChange(Math.max(min, value - step));
+        } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+          e.preventDefault();
+          onChange(Math.min(max, value + step));
+        }
+      }}
+      style={{
+        backgroundColor: "var(--bg-shell)",
+        borderTop: "2px solid var(--border-top)",
+      }}
+      className={`relative h-[38px] w-full rounded-full overflow-hidden select-none cursor-ew-resize transition-transform duration-150 ${
+        dragging ? "scale-[0.99]" : "hover:brightness-105"
+      }`}
+    >
+      {/* Smooth violet pill fill (no circular thumb) */}
+      <div
+        aria-hidden="true"
+        style={{
+          width: `${Math.max(pct, 4)}%`,
+          background:
+            "linear-gradient(90deg, rgba(139, 92, 246, 0.24) 0%, rgba(139, 92, 246, 0.56) 100%)",
+          borderRight: "2px solid var(--accent)",
+          transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
+        className="pointer-events-none absolute inset-y-0 left-0 rounded-l-full"
+      />
+
+      {/* Label & tabular value directly inside the pill */}
+      <div className="relative z-10 h-full px-4 flex items-center justify-between gap-2 pointer-events-none">
+        <span className="text-[12.5px] font-semibold text-[var(--text-primary)]/90 truncate">
+          {label}
+        </span>
+        <span className="text-[12.5px] font-num font-bold text-[var(--text-primary)] shrink-0">
+          {valueText}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 interface HudConfigModalProps {
   open: boolean;
   originRect: DOMRect | null;
@@ -326,43 +431,24 @@ export function HudConfigModal({
               </button>
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[var(--text-secondary)] font-medium">
-                  Появление / убирание
-                </span>
-                <span className="font-num font-bold text-[var(--text-primary)]">
-                  {animMs} мс
-                </span>
-              </div>
-              <input
-                type="range"
+            <div className="flex flex-col gap-2">
+              <PillSlider
+                label="Появление / убирание"
+                valueText={`${animMs} мс`}
+                value={animMs}
                 min={140}
                 max={900}
                 step={20}
-                value={animMs}
-                onChange={(e) => onChangeTiming({ hudAnimMs: Number(e.target.value) })}
-                className="shlak-range w-full"
+                onChange={(hudAnimMs) => onChangeTiming({ hudAnimMs })}
               />
-            </div>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[var(--text-secondary)] font-medium">
-                  Длительность показа
-                </span>
-                <span className="font-num font-bold text-[var(--text-primary)]">
-                  {(stayMs / 1000).toFixed(1)} с
-                </span>
-              </div>
-              <input
-                type="range"
+              <PillSlider
+                label="Длительность показа"
+                valueText={`${(stayMs / 1000).toFixed(1)} с`}
+                value={stayMs}
                 min={1000}
                 max={8000}
                 step={100}
-                value={stayMs}
-                onChange={(e) => onChangeTiming({ hudStayMs: Number(e.target.value) })}
-                className="shlak-range w-full"
+                onChange={(hudStayMs) => onChangeTiming({ hudStayMs })}
               />
             </div>
           </div>
