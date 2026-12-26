@@ -192,7 +192,7 @@ export function Proxies({
                     <span
                       className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all duration-200 ${
                         isActive
-                          ? "bg-[var(--accent)] scale-110 shadow-[0_0_10px_rgba(76,125,224,0.85)]"
+                          ? "bg-[var(--accent)] scale-110 shadow-[0_0_10px_rgba(139,92,246,0.85)]"
                           : "bg-[var(--text-secondary)]/45"
                       }`}
                     />

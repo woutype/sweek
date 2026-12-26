@@ -162,7 +162,7 @@ export function RuleListDrawer({
                           }
                         : {
                             backgroundColor: "var(--accent-soft)",
-                            borderTop: "2px solid rgba(76, 125, 224, 0.25)",
+                            borderTop: "2px solid rgba(139, 92, 246, 0.28)",
                             color: "var(--text-primary)",
                           }
                     }

@@ -25,17 +25,17 @@
   --border-top: rgba(243, 243, 245, 0.055);
   --border-top-strong: rgba(255, 255, 255, 0.09);
   --border-glass: rgba(243, 243, 245, 0.06);
-  --border-glass-hover: rgba(76, 125, 224, 0.34);
-  --border-accent: rgba(76, 125, 224, 0.38);
+  --border-glass-hover: rgba(167, 139, 250, 0.34);
+  --border-accent: rgba(139, 92, 246, 0.44);
 
   --text-primary: #f3f3f5;
   --text-secondary: #8e93a4;
   --text-muted-soft: rgba(142, 147, 164, 0.45);
 
-  --accent: #4c7de0;
-  --accent-strong: #5c8aec;
-  --accent-soft: rgba(76, 125, 224, 0.14);
-  --accent-soft-hover: rgba(76, 125, 224, 0.22);
+  --accent: #8b5cf6;
+  --accent-strong: #7c3aed;
+  --accent-soft: rgba(139, 92, 246, 0.16);
+  --accent-soft-hover: rgba(139, 92, 246, 0.24);
 
   --success: #4cc38a;
   --success-soft: rgba(76, 195, 138, 0.14);
@@ -69,17 +69,17 @@ html.light {
   --border-top: rgba(255, 255, 255, 0.9);
   --border-top-strong: rgba(255, 255, 255, 0.96);
   --border-glass: rgba(20, 22, 29, 0.075);
-  --border-glass-hover: rgba(59, 111, 212, 0.32);
-  --border-accent: rgba(59, 111, 212, 0.34);
+  --border-glass-hover: rgba(124, 58, 237, 0.34);
+  --border-accent: rgba(124, 58, 237, 0.4);
 
   --text-primary: #14161d;
   --text-secondary: #63697d;
   --text-muted-soft: rgba(99, 105, 125, 0.52);
 
-  --accent: #3b6fd4;
-  --accent-strong: #2f5fc0;
-  --accent-soft: rgba(59, 111, 212, 0.12);
-  --accent-soft-hover: rgba(59, 111, 212, 0.2);
+  --accent: #7c3aed;
+  --accent-strong: #6d28d9;
+  --accent-soft: rgba(124, 58, 237, 0.12);
+  --accent-soft-hover: rgba(124, 58, 237, 0.2);
 
   --success: #2a9d6a;
   --success-soft: rgba(42, 157, 106, 0.13);
@@ -246,7 +246,7 @@ html.light .glass-sheet {
   background-color: var(--accent-soft);
   color: var(--accent);
   border: none;
-  border-top: 2px solid rgba(76, 125, 224, 0.22);
+  border-top: 2px solid rgba(139, 92, 246, 0.28);
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
   transition:
@@ -272,7 +272,7 @@ html.light .glass-sheet {
   border-top: 2px solid rgba(255, 255, 255, 0.18);
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
-  box-shadow: 0 8px 24px rgba(76, 125, 224, 0.26);
+  box-shadow: 0 8px 24px rgba(139, 92, 246, 0.28);
   transition:
     transform 0.2s var(--ease),
     background-color 0.2s ease,
@@ -283,7 +283,7 @@ html.light .glass-sheet {
 .pill-primary:hover:not(:disabled) {
   transform: translate3d(0, -2px, 0);
   background-color: var(--accent-strong);
-  box-shadow: 0 10px 28px rgba(76, 125, 224, 0.36);
+  box-shadow: 0 10px 28px rgba(139, 92, 246, 0.4);
 }
 
 .pill-primary:active:not(:disabled) {
@@ -349,7 +349,7 @@ html.light .glass-sheet {
 
 .shlak-input:focus {
   background-color: var(--bg-control-active);
-  box-shadow: 0 0 0 2px var(--border-accent), 0 0 12px rgba(76, 125, 224, 0.14);
+  box-shadow: 0 0 0 2px var(--border-accent), 0 0 12px rgba(139, 92, 246, 0.16);
 }
 
 .shlak-input::placeholder {
@@ -626,11 +626,11 @@ html.light .orb-btn.is-idle {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(76, 125, 224, 0.25);
+  background: rgba(139, 92, 246, 0.26);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(76, 125, 224, 0.48);
+  background: rgba(139, 92, 246, 0.5);
 }
 
 /* ---------- 60 FPS Keyframes (Shlak motion language) ---------- */
@@ -740,10 +740,10 @@ html.light .orb-btn.is-idle {
 
 @keyframes orbBreath {
   0%, 100% {
-    box-shadow: 0 8px 28px rgba(76, 125, 224, 0.3);
+    box-shadow: 0 8px 28px rgba(139, 92, 246, 0.32);
   }
   50% {
-    box-shadow: 0 8px 46px rgba(76, 125, 224, 0.56);
+    box-shadow: 0 8px 46px rgba(139, 92, 246, 0.58);
   }
 }
 

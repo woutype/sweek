@@ -52,7 +52,7 @@ function ToggleSwitch({
           ? {
               backgroundColor: "var(--accent)",
               borderTop: "2px solid rgba(255,255,255,0.22)",
-              boxShadow: "0 4px 14px rgba(76, 125, 224, 0.32)",
+              boxShadow: "0 4px 14px rgba(139, 92, 246, 0.35)",
             }
           : {
               backgroundColor: "var(--bg-control)",

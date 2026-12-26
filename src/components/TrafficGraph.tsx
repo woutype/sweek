@@ -107,7 +107,7 @@ export function TrafficGraph({
         <div className="text-[18px] font-bold font-num tracking-tight">
           {formatSpeed(currentDown)}
         </div>
-        <SmoothSparkline data={downHistory} stroke="#4C7DE0" fillId="grad-down" />
+        <SmoothSparkline data={downHistory} stroke="#8B5CF6" fillId="grad-down" />
       </div>
 
       {/* Upload */}
