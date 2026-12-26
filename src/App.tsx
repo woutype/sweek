@@ -537,10 +537,26 @@ export function App() {
       ? "light"
       : "dark";
 
-    if (connectionState === "connected" && prev !== "connected") {
-      const proxy = data.proxies.find((p) => p.id === data.activeProxyId);
+    const proxy = data.proxies.find((p) => p.id === data.activeProxyId);
+
+    if (connectionState === "connecting" && prev !== "connecting") {
+      void showHudNotification({
+        connected: false,
+        loading: true,
+        title: "Подключение...",
+        country: proxy?.country || proxy?.name || null,
+        latencyMs: null,
+        speedMbps: null,
+        position: data.settings.hudPosition,
+        preview: false,
+        theme: resolvedTheme,
+        animMs: data.settings.hudAnimMs,
+        stayMs: data.settings.hudStayMs,
+      }).catch(() => {});
+    } else if (connectionState === "connected" && prev !== "connected") {
       void showHudNotification({
         connected: true,
+        loading: false,
         title: "Подключён",
         country: proxy?.country || proxy?.name || null,
         latencyMs: proxy?.latencyMs ?? null,
@@ -551,9 +567,13 @@ export function App() {
         animMs: data.settings.hudAnimMs,
         stayMs: data.settings.hudStayMs,
       }).catch(() => {});
-    } else if (connectionState === "disconnected" && prev === "connected") {
+    } else if (
+      connectionState === "disconnected" &&
+      (prev === "connected" || prev === "connecting")
+    ) {
       void showHudNotification({
         connected: false,
+        loading: false,
         title: "Отключён",
         country: null,
         latencyMs: null,

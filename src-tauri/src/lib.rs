@@ -852,6 +852,8 @@ fn show_main_window(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 struct HudPayload {
     connected: bool,
+    #[serde(default)]
+    loading: bool,
     title: String,
     country: Option<String>,
     latency_ms: Option<u64>,
@@ -962,7 +964,11 @@ async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<()
     let _ = hud.show();
 
     if !payload.preview {
-        let stay_ms = payload.stay_ms.clamp(800, 15000);
+        let stay_ms = if payload.loading {
+            15000
+        } else {
+            payload.stay_ms.clamp(800, 15000)
+        };
         let anim_ms = payload.anim_ms.clamp(120, 1500);
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
