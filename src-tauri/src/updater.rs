@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
