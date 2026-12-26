@@ -105,26 +105,47 @@ function PillSlider({
         </span>
       </div>
 
-      {/* Smooth rounded capsule track underneath (no circle thumb, no harsh line) */}
+      {/* Material 3 Expressive-style track with sleek vertical pill handle (clear affordance, no generic circle) */}
       <div
         ref={trackRef}
-        style={{
-          backgroundColor: "var(--bg-shell)",
-          borderTop: "1.5px solid var(--border-top)",
-        }}
-        className={`relative h-[9px] w-full rounded-full overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          dragging ? "scale-y-[1.28]" : "group-hover:scale-y-[1.18]"
-        }`}
+        className="relative h-[22px] w-full flex items-center"
       >
+        {/* Background track */}
+        <div
+          style={{
+            backgroundColor: "var(--bg-shell)",
+            borderTop: "1.5px solid var(--border-top)",
+          }}
+          className="relative h-[8px] w-full rounded-full overflow-hidden"
+        >
+          {/* Active violet fill */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: `${pct}%`,
+              backgroundColor: "var(--accent)",
+              transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+            className="pointer-events-none absolute inset-y-0 left-0 rounded-full"
+          />
+        </div>
+
+        {/* Sleek vertical rounded pill handle */}
         <div
           aria-hidden="true"
           style={{
-            width: `${Math.max(pct, 5)}%`,
-            backgroundColor: "var(--accent)",
-            boxShadow: dragging ? "0 0 12px rgba(139, 92, 246, 0.55)" : "none",
-            transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+            left: `calc(${pct}% - 5px)`,
+            backgroundColor: "#f3f3f5",
+            boxShadow: dragging
+              ? "0 0 0 3px var(--bg-control), 0 0 12px rgba(139, 92, 246, 0.7)"
+              : "0 0 0 3px var(--bg-control), 0 2px 6px rgba(0, 0, 0, 0.45)",
+            transition: dragging
+              ? "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)"
+              : "left 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)",
           }}
-          className="pointer-events-none absolute inset-y-0 left-0 rounded-full"
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-[10px] h-[18px] rounded-full ${
+            dragging ? "scale-y-110 scale-x-90" : "group-hover:scale-y-110"
+          }`}
         />
       </div>
     </div>
