@@ -1576,8 +1576,7 @@ pub fn build_singbox_config_with_iface_and_secret(
                 dns_servers.push(json!({
                     "type": "udp",
                     "tag": "dns-remote",
-                    "server": upstream,
-                    "detour": "direct"
+                    "server": upstream
                 }));
             } else {
                 dns_servers.push(json!({
@@ -1599,8 +1598,7 @@ pub fn build_singbox_config_with_iface_and_secret(
         dns_servers.push(json!({
             "type": "udp",
             "tag": "dns-direct",
-            "server": upstream,
-            "detour": "direct"
+            "server": upstream
         }));
     } else {
         dns_servers.push(json!({
@@ -1961,5 +1959,72 @@ mod tests {
         let rules = cfg_ss["route"]["rules"].as_array().expect("route rules");
         assert!(rules.iter().any(|r| r["ip_cidr"] == json!(["127.0.0.0/8", "::1/128"])));
         check_with_singbox(&cfg_ss);
+    }
+
+    #[test]
+    fn singbox_actually_starts_without_fatal_runtime_errors() {
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join("sing-box-x86_64-unknown-linux-gnu");
+        if !bin.is_file() {
+            return;
+        }
+
+        for dns_mode in ["cloudflare", "google", "system"] {
+            let local_port = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("ephemeral local port")
+                .local_addr()
+                .unwrap()
+                .port();
+            let clash_port = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("ephemeral clash port")
+                .local_addr()
+                .unwrap()
+                .port();
+
+            let mut settings = AppSettings::default();
+            settings.capture_mode = "proxy".to_string();
+            settings.routing_mode = "rule".to_string();
+            settings.local_port = local_port;
+            settings.dns_server = dns_mode.to_string();
+
+            let mut proxy = base_proxy("socks5");
+            proxy.host = "198.51.100.10".to_string();
+            proxy.port = 1080;
+
+            let cfg = build_singbox_config_with_iface_and_secret(
+                &proxy,
+                &settings,
+                clash_port,
+                "runtime-test-secret",
+                None,
+            );
+            let tmp = std::env::temp_dir().join(format!(
+                "sweek-run-{}-{dns_mode}.json",
+                std::process::id()
+            ));
+            fs::write(&tmp, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+            let mut child = Command::new(&bin)
+                .args(["run", "-c"])
+                .arg(&tmp)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn sing-box run");
+
+            std::thread::sleep(Duration::from_millis(350));
+            let exited = child.try_wait().expect("try_wait sing-box");
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("wait_with_output");
+            let _ = fs::remove_file(&tmp);
+
+            assert!(
+                exited.is_none(),
+                "sing-box exited prematurely for dns={dns_mode}: status={:?} stderr={}",
+                exited,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }
