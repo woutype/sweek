@@ -89,4 +89,37 @@ pub fn sync_autostart(enabled: bool, always_admin: bool) {
                 .output();
         }
     }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = always_admin;
+        if let Some(user_dirs) = directories::UserDirs::new() {
+            let agents_dir = user_dirs.home_dir().join("Library").join("LaunchAgents");
+            let plist_path = agents_dir.join("app.sweek.client.plist");
+            if enabled {
+                let _ = fs::create_dir_all(&agents_dir);
+                let plist = format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.sweek.client</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#,
+                    exe.display()
+                );
+                let _ = fs::write(plist_path, plist);
+            } else {
+                let _ = fs::remove_file(plist_path);
+            }
+        }
+    }
 }

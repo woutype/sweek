@@ -245,12 +245,19 @@ fn get_core_status(core_mgr: State<CoreManager>) -> Option<u64> {
 }
 
 #[tauri::command]
-async fn test_proxy(proxy: ProxyItem, logs: State<'_, LogState>) -> Result<ProxyTestResult, String> {
+async fn test_proxy(
+    proxy: ProxyItem,
+    app: AppHandle,
+    logs: State<'_, LogState>,
+) -> Result<ProxyTestResult, String> {
     logs.push(format!(
-        "[Test] Проверка {} ({}:{})...",
-        proxy.name, proxy.host, proxy.port
+        "[Test] Проверка {} ({} {}:{})...",
+        proxy.name,
+        proxy.protocol.to_uppercase(),
+        proxy.host,
+        proxy.port
     ));
-    let res = proxy_test::test_socks5_proxy(&proxy).await;
+    let res = proxy_test::test_proxy(&app, &proxy).await;
     if res.ok {
         logs.push(format!(
             "[Test] OK {} — {} ms, IP: {}",
@@ -407,6 +414,216 @@ async fn set_compact_window(
             let _ = window.set_min_size(Some(tauri::LogicalSize::new(800.0, 600.0)));
         }
         Ok((end_w, end_h))
+    }
+}
+
+#[tauri::command]
+async fn fetch_subscription(url: String, logs: State<'_, LogState>) -> Result<String, String> {
+    logs.push(format!("[Sub] Загрузка подписки: {url}"));
+    proxy_test::fetch_subscription_text(&url).await
+}
+
+#[tauri::command]
+async fn list_running_processes() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(collect_running_processes)
+        .await
+        .map_err(|e| format!("Ошибка чтения процессов: {e}"))
+}
+
+fn collect_running_processes() -> Vec<String> {
+    use std::collections::BTreeSet;
+    let mut set: BTreeSet<String> = BTreeSet::new();
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(exe_path) = std::fs::read_link(entry.path().join("exe")) {
+                    if let Some(base) = exe_path.file_name().and_then(|s| s.to_str()) {
+                        let clean = base.trim_end_matches(" (deleted)").trim();
+                        if !clean.is_empty() && !clean.starts_with("kworker") {
+                            set.insert(clean.to_string());
+                        }
+                        continue;
+                    }
+                }
+                if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                    let clean = comm.trim();
+                    if !clean.is_empty()
+                        && !clean.starts_with("kworker")
+                        && !clean.starts_with("ksoftirqd")
+                        && !clean.starts_with("migration")
+                        && !clean.starts_with("rcu_")
+                        && !clean.starts_with("irq/")
+                    {
+                        set.insert(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(0x08000000)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Some(first) = line.split(',').next() {
+                    let proc_name = first.trim().trim_matches('"').trim();
+                    if !proc_name.is_empty()
+                        && !proc_name.eq_ignore_ascii_case("System Idle Process")
+                        && !proc_name.eq_ignore_ascii_case("System")
+                        && !proc_name.eq_ignore_ascii_case("svchost.exe")
+                    {
+                        set.insert(proc_name.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("ps")
+            .args(["-A", "-o", "comm="])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let base = std::path::Path::new(trimmed)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(trimmed);
+                if !base.is_empty() && !base.starts_with('-') {
+                    set.insert(base.to_string());
+                }
+            }
+        }
+    }
+
+    set.into_iter().collect()
+}
+
+#[tauri::command]
+fn create_desktop_shortcut(logs: State<LogState>) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Не удалось найти путь к Sweek: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .unwrap_or(exe);
+
+        let user_dirs = directories::UserDirs::new()
+            .ok_or_else(|| "Не удалось определить домашнюю папку".to_string())?;
+        let base_dirs = directories::BaseDirs::new()
+            .ok_or_else(|| "Не удалось определить системные папки".to_string())?;
+
+        let icons_dir = base_dirs.data_local_dir().join("icons");
+        let _ = std::fs::create_dir_all(&icons_dir);
+        let icon_path = icons_dir.join("sweek.png");
+        let _ = std::fs::write(&icon_path, include_bytes!("../icons/128x128.png"));
+
+        let desktop_entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Sweek\nComment=Sweek VPN & Proxy Client\nExec=\"{}\"\nIcon={}\nTerminal=false\nCategories=Network;\nStartupWMClass=sweek\n",
+            exe.display(),
+            icon_path.display()
+        );
+
+        let desktop_dir = user_dirs
+            .desktop_dir()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| user_dirs.home_dir().join("Desktop"));
+        let _ = std::fs::create_dir_all(&desktop_dir);
+        let desktop_file = desktop_dir.join("Sweek.desktop");
+        std::fs::write(&desktop_file, &desktop_entry)
+            .map_err(|e| format!("Не удалось создать ярлык на рабочем столе: {e}"))?;
+        let _ = std::fs::set_permissions(&desktop_file, std::fs::Permissions::from_mode(0o755));
+
+        let apps_dir = base_dirs.data_local_dir().join("applications");
+        let _ = std::fs::create_dir_all(&apps_dir);
+        let app_file = apps_dir.join("sweek.desktop");
+        let _ = std::fs::write(&app_file, &desktop_entry);
+        let _ = std::fs::set_permissions(&app_file, std::fs::Permissions::from_mode(0o755));
+
+        let msg = format!("Ярлык создан: {}", desktop_file.display());
+        logs.push(format!("[Shortcut] {msg}"));
+        return Ok(msg);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let user_dirs = directories::UserDirs::new()
+            .ok_or_else(|| "Не удалось определить рабочий стол".to_string())?;
+        let desktop_dir = user_dirs
+            .desktop_dir()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| user_dirs.home_dir().join("Desktop"));
+        let lnk_path = desktop_dir.join("Sweek.lnk");
+
+        let esc = |s: &str| s.replace('\'', "''");
+        let ps_script = format!(
+            "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'Sweek VPN & Proxy Client'; $s.Save()",
+            esc(&lnk_path.to_string_lossy()),
+            esc(&exe.to_string_lossy()),
+            esc(&exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
+            esc(&exe.to_string_lossy())
+        );
+
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| format!("Не удалось запустить PowerShell: {e}"))?;
+
+        if !out.status.success() {
+            return Err("Не удалось создать ярлык Sweek.lnk на рабочем столе".to_string());
+        }
+        let msg = format!("Ярлык создан: {}", lnk_path.display());
+        logs.push(format!("[Shortcut] {msg}"));
+        return Ok(msg);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let user_dirs = directories::UserDirs::new()
+            .ok_or_else(|| "Не удалось определить рабочий стол".to_string())?;
+        let desktop_dir = user_dirs
+            .desktop_dir()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| user_dirs.home_dir().join("Desktop"));
+        let _ = std::fs::create_dir_all(&desktop_dir);
+
+        let target = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+            .map(|p| p.to_path_buf())
+            .unwrap_or(exe);
+        let link_path = desktop_dir.join("Sweek");
+        let _ = std::fs::remove_file(&link_path);
+        std::os::unix::fs::symlink(&target, &link_path)
+            .map_err(|e| format!("Не удалось создать ярлык на рабочем столе: {e}"))?;
+
+        let msg = format!("Ярлык создан: {}", link_path.display());
+        logs.push(format!("[Shortcut] {msg}"));
+        return Ok(msg);
     }
 }
 
@@ -731,7 +948,10 @@ pub fn run() {
             hide_to_tray,
             set_compact_window,
             take_auto_connect,
-            relaunch_as_admin
+            relaunch_as_admin,
+            fetch_subscription,
+            list_running_processes,
+            create_desktop_shortcut
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sweek");

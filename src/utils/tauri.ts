@@ -300,3 +300,26 @@ export async function setWindowCompactMode(
     return savedSize ?? { width: 920, height: 690 };
   }
 }
+
+export async function fetchSubscription(url: string): Promise<string> {
+  if (isTauriEnv()) {
+    return await invoke<string>("fetch_subscription", { url });
+  }
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return await resp.text();
+}
+
+export async function listRunningProcesses(): Promise<string[]> {
+  if (isTauriEnv()) {
+    return await invoke<string[]>("list_running_processes");
+  }
+  return ["chrome", "discord", "firefox", "spotify", "telegram-desktop"];
+}
+
+export async function createDesktopShortcut(): Promise<string> {
+  if (isTauriEnv()) {
+    return await invoke<string>("create_desktop_shortcut");
+  }
+  return "Доступно в десктопном приложении Sweek";
+}

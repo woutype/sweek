@@ -16,7 +16,11 @@ pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
     {
         enable_windows_proxy(port, lan_bypass)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        enable_macos_proxy(port, lan_bypass)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (port, lan_bypass);
         Ok(())
@@ -32,6 +36,10 @@ pub fn disable_system_proxy() {
     #[cfg(target_os = "windows")]
     {
         disable_windows_proxy();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        disable_macos_proxy();
     }
 }
 
@@ -224,5 +232,73 @@ fn run_reg(args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err("Не удалось обновить системный прокси в реестре Windows".to_string())
+    }
+}
+
+// ======================= MACOS =======================
+
+#[cfg(target_os = "macos")]
+fn macos_network_services() -> Vec<String> {
+    let Ok(out) = Command::new("networksetup")
+        .arg("-listallnetworkservices")
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('*'))
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn enable_macos_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
+    let port_str = port.to_string();
+    let services = macos_network_services();
+    let bypass: Vec<&str> = if lan_bypass {
+        vec![
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "*.local",
+        ]
+    } else {
+        vec!["localhost", "127.0.0.1"]
+    };
+
+    for svc in services {
+        let _ = Command::new("networksetup")
+            .args(["-setwebproxy", &svc, "127.0.0.1", &port_str])
+            .output();
+        let _ = Command::new("networksetup")
+            .args(["-setsecurewebproxy", &svc, "127.0.0.1", &port_str])
+            .output();
+        let _ = Command::new("networksetup")
+            .args(["-setsocksfirewallproxy", &svc, "127.0.0.1", &port_str])
+            .output();
+        let mut bypass_args = vec!["-setproxybypassdomains", svc.as_str()];
+        bypass_args.extend(bypass.iter().copied());
+        let _ = Command::new("networksetup").args(&bypass_args).output();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn disable_macos_proxy() {
+    for svc in macos_network_services() {
+        let _ = Command::new("networksetup")
+            .args(["-setwebproxystate", &svc, "off"])
+            .output();
+        let _ = Command::new("networksetup")
+            .args(["-setsecurewebproxystate", &svc, "off"])
+            .output();
+        let _ = Command::new("networksetup")
+            .args(["-setsocksfirewallproxystate", &svc, "off"])
+            .output();
     }
 }

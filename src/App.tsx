@@ -63,16 +63,29 @@ function computeCoreConfigSignature(data: AppData): string {
   const s = data.settings;
   return JSON.stringify({
     proxyId: proxy.id,
+    protocol: proxy.protocol,
     host: proxy.host,
     port: proxy.port,
     user: proxy.username,
     pass: proxy.password,
+    uuid: proxy.uuid,
+    method: proxy.method,
+    security: proxy.security,
+    sni: proxy.sni,
+    fp: proxy.fingerprint,
+    flow: proxy.flow,
+    pbk: proxy.publicKey,
+    sid: proxy.shortId,
+    tr: proxy.transport,
+    path: proxy.path,
+    hh: proxy.hostHeader,
     capture: s.captureMode,
     routing: s.routingMode,
     portLocal: s.localPort,
     dns: s.dnsServer,
     lan: s.lanBypass,
     quic: s.blockQuic,
+    ads: s.blockAds,
     wl: s.whitelist,
     bl: s.blacklist,
     apps: s.bypassApps,
@@ -81,7 +94,7 @@ function computeCoreConfigSignature(data: AppData): string {
 
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   dashboard: { title: "Главная", subtitle: "Панель управления Sweek" },
-  proxies: { title: "Прокси", subtitle: "SOCKS5 серверы" },
+  proxies: { title: "Прокси", subtitle: "Серверы и подписки" },
   requests: { title: "Запросы", subtitle: "Активные соединения через прокси" },
   settings: { title: "Настройки", subtitle: "Правила, сеть и система" },
 };
@@ -807,6 +820,7 @@ export function App() {
             <Settings
               settings={data.settings}
               onUpdateSettings={updateSettings}
+              onShowToast={(msg, type) => showToast(msg, type)}
               updateProgress={updateProgress}
               onApplyPendingUpdate={() => {
                 void applyPendingUpdate().catch((err) => {

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { AnimatedModal } from "./AnimatedModal";
+import { GlassDropdown } from "./GlassDropdown";
 import {
   BoltIcon,
   ClipboardIcon,
@@ -8,9 +9,14 @@ import {
   EyeOffIcon,
   SpinnerIcon,
 } from "./Icons";
-import { ProxyItem } from "../types";
-import { parseProxyInput, stripIpv6Brackets } from "../utils/proxyParser";
-import { testProxyConnection } from "../utils/tauri";
+import { ProxyItem, ProxyProtocol } from "../types";
+import {
+  isSubscriptionUrl,
+  parseProxyInput,
+  protocolLabel,
+  stripIpv6Brackets,
+} from "../utils/proxyParser";
+import { fetchSubscription, testProxyConnection } from "../utils/tauri";
 
 interface ProxyModalProps {
   open: boolean;
@@ -19,6 +25,28 @@ interface ProxyModalProps {
   onSave: (items: ProxyItem[], isEdit: boolean) => void;
 }
 
+const PROTOCOL_OPTIONS: { value: ProxyProtocol; label: string }[] = [
+  { value: "socks5", label: "SOCKS5" },
+  { value: "http", label: "HTTP / HTTPS" },
+  { value: "vless", label: "VLESS (Reality/TLS)" },
+  { value: "vmess", label: "VMess" },
+  { value: "trojan", label: "Trojan" },
+  { value: "shadowsocks", label: "Shadowsocks" },
+];
+
+const SECURITY_OPTIONS: { value: "none" | "tls" | "reality"; label: string }[] = [
+  { value: "none", label: "Без TLS" },
+  { value: "tls", label: "TLS" },
+  { value: "reality", label: "Reality" },
+];
+
+const TRANSPORT_OPTIONS: { value: "tcp" | "ws" | "grpc" | "http"; label: string }[] = [
+  { value: "tcp", label: "TCP" },
+  { value: "ws", label: "WebSocket" },
+  { value: "grpc", label: "gRPC" },
+  { value: "http", label: "HTTP / H2" },
+];
+
 export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) {
   const isEdit = Boolean(initial);
   const [mode, setMode] = useState<"string" | "manual">(isEdit ? "manual" : "string");
@@ -26,28 +54,94 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
   const [rawInput, setRawInput] = useState("");
   const [linkName, setLinkName] = useState("");
 
+  const [protocol, setProtocol] = useState<ProxyProtocol>(initial?.protocol ?? "socks5");
   const [name, setName] = useState(initial?.name ?? "");
   const [host, setHost] = useState(initial?.host ?? "");
   const [port, setPort] = useState(initial ? String(initial.port) : "1080");
   const [username, setUsername] = useState(initial?.username ?? "");
   const [password, setPassword] = useState(initial?.password ?? "");
+  const [uuid, setUuid] = useState(initial?.uuid ?? "");
+  const [method, setMethod] = useState(initial?.method ?? "aes-256-gcm");
+  const [security, setSecurity] = useState<"none" | "tls" | "reality">(
+    initial?.security ?? "none"
+  );
+  const [sni, setSni] = useState(initial?.sni ?? "");
+  const [fingerprint, setFingerprint] = useState(initial?.fingerprint ?? "chrome");
+  const [flow, setFlow] = useState(initial?.flow ?? "");
+  const [publicKey, setPublicKey] = useState(initial?.publicKey ?? "");
+  const [shortId, setShortId] = useState(initial?.shortId ?? "");
+  const [transport, setTransport] = useState<"tcp" | "ws" | "grpc" | "http">(
+    initial?.transport ?? "tcp"
+  );
+  const [path, setPath] = useState(initial?.path ?? "");
+  const [hostHeader, setHostHeader] = useState(initial?.hostHeader ?? "");
   const [showPass, setShowPass] = useState(false);
 
+  const [busySub, setBusySub] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const buildDraftItems = (): ProxyItem[] | null => {
+  // Live auto-detection preview badge for pasted string/link
+  const detectedBadge = useMemo(() => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return null;
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const subCount = lines.filter(isSubscriptionUrl).length;
+    if (subCount > 0) {
+      return subCount === 1 ? "Подписка (URL)" : `Подписки: ${subCount}`;
+    }
+    const parsed = parseProxyInput(trimmed);
+    if (parsed.length === 0) return null;
+    if (parsed.length === 1) {
+      return `Определён: ${protocolLabel(parsed[0].protocol)}`;
+    }
+    const protos = Array.from(new Set(parsed.map((p) => protocolLabel(p.protocol)))).join(", ");
+    return `Найдено: ${parsed.length} (${protos})`;
+  }, [rawInput]);
+
+  const resolveDraftItems = async (): Promise<ProxyItem[] | null> => {
     setError(null);
     if (mode === "string") {
-      const parsed = parseProxyInput(rawInput, linkName);
-      if (parsed.length === 0) {
+      const lines = rawInput
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      const subUrls = lines.filter(isSubscriptionUrl);
+      const directLines = lines.filter((l) => !isSubscriptionUrl(l));
+
+      let collected: ProxyItem[] = [];
+      if (directLines.length > 0) {
+        collected = parseProxyInput(directLines.join("\n"), linkName);
+      }
+
+      if (subUrls.length > 0) {
+        setBusySub(true);
+        try {
+          for (const url of subUrls) {
+            const body = await fetchSubscription(url);
+            const fromSub = parseProxyInput(body);
+            collected.push(...fromSub);
+          }
+        } catch (err) {
+          setError(String(err));
+          return null;
+        } finally {
+          setBusySub(false);
+        }
+      }
+
+      if (collected.length === 0) {
         setError(
-          "Не удалось распознать прокси. Поддерживаются форматы ip:port:user:pass и socks5://user:pass@ip:port#Имя"
+          "Не удалось распознать прокси. Поддерживаются ip:port:user:pass, socks5://, http://, vless://, vmess://, trojan://, ss:// и URL подписок."
         );
         return null;
       }
-      return parsed;
+      return collected;
     }
 
     const cleanHost = stripIpv6Brackets(host);
@@ -57,25 +151,74 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
       return null;
     }
 
+    if ((protocol === "vless" || protocol === "vmess") && !uuid.trim()) {
+      setError(`Для ${protocolLabel(protocol)} укажите UUID`);
+      return null;
+    }
+    if ((protocol === "trojan" || protocol === "shadowsocks") && !password.trim()) {
+      setError(`Для ${protocolLabel(protocol)} укажите пароль`);
+      return null;
+    }
+
     const nextUsername = username.trim() || undefined;
     const nextPassword = password || undefined;
+    const nextUuid = uuid.trim() || undefined;
+    const nextMethod = method.trim() || undefined;
+    const nextSni = sni.trim() || undefined;
+    const nextFp = fingerprint.trim() || undefined;
+    const nextFlow = flow.trim() || undefined;
+    const nextPbk = publicKey.trim() || undefined;
+    const nextSid = shortId.trim() || undefined;
+    const nextPath = path.trim() || undefined;
+    const nextHostHeader = hostHeader.trim() || undefined;
+
     const sameEndpoint =
       initial != null &&
+      initial.protocol === protocol &&
       initial.host === cleanHost &&
       initial.port === portNum &&
       (initial.username || undefined) === nextUsername &&
-      (initial.password || undefined) === nextPassword;
+      (initial.password || undefined) === nextPassword &&
+      (initial.uuid || undefined) === nextUuid;
 
     return [
       {
         ...(sameEndpoint ? initial : {}),
         id: initial?.id ?? (crypto.randomUUID?.() || `px-${Date.now()}`),
         name: name.trim() || `${cleanHost}:${portNum}`,
-        protocol: "socks5",
+        protocol,
         host: cleanHost,
         port: portNum,
-        username: nextUsername,
-        password: nextPassword,
+        username: protocol === "socks5" || protocol === "http" ? nextUsername : undefined,
+        password:
+          protocol === "socks5" ||
+          protocol === "http" ||
+          protocol === "trojan" ||
+          protocol === "shadowsocks"
+            ? nextPassword
+            : undefined,
+        uuid: protocol === "vless" || protocol === "vmess" ? nextUuid : undefined,
+        method:
+          protocol === "shadowsocks"
+            ? nextMethod || "aes-256-gcm"
+            : protocol === "vmess"
+              ? nextMethod || "auto"
+              : undefined,
+        security:
+          protocol === "vless" || protocol === "vmess" || protocol === "trojan" || protocol === "http"
+            ? security
+            : undefined,
+        sni: security !== "none" ? nextSni : undefined,
+        fingerprint: security !== "none" ? nextFp : undefined,
+        flow: protocol === "vless" ? nextFlow : undefined,
+        publicKey: protocol === "vless" && security === "reality" ? nextPbk : undefined,
+        shortId: protocol === "vless" && security === "reality" ? nextSid : undefined,
+        transport:
+          protocol === "vless" || protocol === "vmess" || protocol === "trojan"
+            ? transport
+            : undefined,
+        path: transport !== "tcp" ? nextPath : undefined,
+        hostHeader: transport === "ws" || transport === "http" ? nextHostHeader : undefined,
       },
     ];
   };
@@ -93,7 +236,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
   };
 
   const handleTest = async () => {
-    const items = buildDraftItems();
+    const items = await resolveDraftItems();
     if (!items || items.length === 0) return;
 
     setTesting(true);
@@ -122,22 +265,49 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
     }
   };
 
+  const handleProtocolChange = (next: ProxyProtocol) => {
+    setProtocol(next);
+    if (!initial) {
+      if (next === "socks5") {
+        setPort("1080");
+        setSecurity("none");
+      } else if (next === "http") {
+        setPort("8080");
+        setSecurity("none");
+      } else if (next === "vless") {
+        setPort("443");
+        setSecurity("reality");
+      } else if (next === "trojan") {
+        setPort("443");
+        setSecurity("tls");
+      } else if (next === "vmess") {
+        setPort("443");
+        setSecurity("tls");
+        setMethod("auto");
+      } else if (next === "shadowsocks") {
+        setPort("8388");
+        setSecurity("none");
+        setMethod("aes-256-gcm");
+      }
+    }
+  };
+
   return (
-    <AnimatedModal open={open} onClose={onClose} maxWidthClass="max-w-[440px]">
+    <AnimatedModal open={open} onClose={onClose} maxWidthClass="max-w-[460px]">
       {(requestClose) => {
-        const handleSave = () => {
-          const items = buildDraftItems();
+        const handleSave = async () => {
+          const items = await resolveDraftItems();
           if (!items) return;
           onSave(items, isEdit);
           requestClose();
         };
 
         return (
-          <div className="p-6">
+          <div className="p-6 max-h-[84vh] flex flex-col">
             {/* Header */}
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-4 shrink-0">
               <h2 className="font-display text-[16px] font-semibold">
-                {isEdit ? "Редактировать прокси" : "Добавить прокси"}
+                {isEdit ? "Редактировать сервер" : "Добавить сервер"}
               </h2>
               <button
                 type="button"
@@ -150,9 +320,9 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
               </button>
             </div>
 
-            {/* Shlak-style segmented pill tabs with sliding thumb */}
+            {/* Shlak-style segmented pill tabs */}
             {!isEdit && (
-              <div className="mb-4">
+              <div className="mb-4 shrink-0">
                 <div className="segmented w-full">
                   <div
                     aria-hidden="true"
@@ -197,18 +367,32 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
             )}
 
             {/* Animated Form Body */}
-            <div key={mode} className="animate-tab-enter">
+            <div key={mode} className="animate-tab-enter overflow-y-auto pr-0.5 flex-1 min-h-0">
               {mode === "string" ? (
                 <div className="flex flex-col gap-3">
-                  <textarea
-                    rows={4}
-                    value={rawInput}
-                    onChange={(e) => setRawInput(e.target.value)}
-                    placeholder={
-                      "socks5://user:pass@ip:port#MyProxy\nили 203.0.113.10:1080:user:pass\n(можно вставить сразу списком)"
-                    }
-                    className="shlak-input w-full rounded-[24px] px-4 py-3 text-[12.5px] font-mono resize-none"
-                  />
+                  <div className="relative">
+                    <textarea
+                      rows={4}
+                      value={rawInput}
+                      onChange={(e) => setRawInput(e.target.value)}
+                      placeholder={
+                        "Вставьте любую ссылку или список:\nvless://...  •  vmess://...  •  trojan://...  •  ss://...\n187.15.62.229:64113:user:pass  •  socks5://...\nили https://... (подписка)"
+                      }
+                      className="shlak-input w-full rounded-[24px] px-4 py-3 text-[12.5px] font-mono resize-none"
+                    />
+                    {detectedBadge && (
+                      <span
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                          borderTop: "1px solid var(--border-accent)",
+                        }}
+                        className="absolute right-3 bottom-3 px-2.5 py-0.5 rounded-full text-[11px] font-num font-bold animate-chip-pop"
+                      >
+                        {detectedBadge}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -228,7 +412,19 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                   </div>
                 </div>
               ) : (
-                <div className="flex flex-col gap-2.5">
+                <div className="flex flex-col gap-2.5 pb-1">
+                  {/* Protocol selector */}
+                  <div className="flex items-center justify-between gap-3 px-1">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                      Протокол
+                    </span>
+                    <GlassDropdown
+                      value={protocol}
+                      options={PROTOCOL_OPTIONS}
+                      onChange={handleProtocolChange}
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                       Название
@@ -237,10 +433,11 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Например, MyProxy"
+                      placeholder="Например, Germany #1"
                       className="shlak-input w-full h-[40px] rounded-full px-4 text-[13.5px]"
                     />
                   </div>
+
                   <div className="grid grid-cols-3 gap-2">
                     <div className="col-span-2">
                       <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
@@ -263,50 +460,243 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         inputMode="numeric"
                         value={port}
                         onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
-                        placeholder="1080"
+                        placeholder="443"
                         className="shlak-input w-full h-[40px] rounded-full px-3 text-center text-[13px] font-num font-bold"
                       />
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
-                      Логин (необязательно)
-                    </label>
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Логин"
-                      className="shlak-input w-full h-[40px] rounded-full px-4 text-[13.5px]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
-                      Пароль (необязательно)
-                    </label>
-                    <div className="relative">
+
+                  {/* Auth fields per protocol */}
+                  {(protocol === "socks5" || protocol === "http") && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                          Логин (опц.)
+                        </label>
+                        <input
+                          type="text"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder="Логин"
+                          className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                          Пароль (опц.)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showPass ? "text" : "password"}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Пароль"
+                            className="shlak-input w-full h-[40px] rounded-full pl-4 pr-10 text-[13px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPass((v) => !v)}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            {showPass ? (
+                              <EyeOffIcon className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeIcon className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(protocol === "vless" || protocol === "vmess") && (
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                        UUID
+                      </label>
+                      <input
+                        type="text"
+                        value={uuid}
+                        onChange={(e) => setUuid(e.target.value)}
+                        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                        className="shlak-input w-full h-[40px] rounded-full px-4 text-[12.5px] font-mono"
+                      />
+                    </div>
+                  )}
+
+                  {protocol === "shadowsocks" && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                          Метод шифрования
+                        </label>
+                        <input
+                          type="text"
+                          value={method}
+                          onChange={(e) => setMethod(e.target.value)}
+                          placeholder="aes-256-gcm"
+                          className="shlak-input w-full h-[40px] rounded-full px-4 text-[12.5px] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                          Пароль
+                        </label>
+                        <input
+                          type={showPass ? "text" : "password"}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Пароль"
+                          className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {protocol === "trojan" && (
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                        Пароль Trojan
+                      </label>
                       <input
                         type={showPass ? "text" : "password"}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Пароль"
-                        className="shlak-input w-full h-[40px] rounded-full pl-4 pr-11 text-[13.5px]"
+                        className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
                       />
-                      <button
-                        type="button"
-                        onClick={() => setShowPass((v) => !v)}
-                        aria-label={showPass ? "Скрыть пароль" : "Показать пароль"}
-                        title={showPass ? "Скрыть пароль" : "Показать пароль"}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer"
-                      >
-                        {showPass ? (
-                          <EyeOffIcon className="w-4 h-4" />
-                        ) : (
-                          <EyeIcon className="w-4 h-4" />
-                        )}
-                      </button>
                     </div>
-                  </div>
+                  )}
+
+                  {/* TLS / Reality & Transport for VLESS / VMess / Trojan */}
+                  {(protocol === "vless" || protocol === "vmess" || protocol === "trojan") && (
+                    <>
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="flex items-center justify-between gap-2 px-1">
+                          <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                            Защита
+                          </span>
+                          <GlassDropdown
+                            value={security}
+                            options={
+                              protocol === "vless"
+                                ? SECURITY_OPTIONS
+                                : SECURITY_OPTIONS.filter((o) => o.value !== "reality")
+                            }
+                            onChange={setSecurity}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 px-1">
+                          <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                            Транспорт
+                          </span>
+                          <GlassDropdown
+                            value={transport}
+                            options={TRANSPORT_OPTIONS}
+                            onChange={setTransport}
+                          />
+                        </div>
+                      </div>
+
+                      {security !== "none" && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                              SNI
+                            </label>
+                            <input
+                              type="text"
+                              value={sni}
+                              onChange={(e) => setSni(e.target.value)}
+                              placeholder="www.microsoft.com"
+                              className="shlak-input w-full h-[38px] rounded-full px-3.5 text-[12.5px] font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                              uTLS Fingerprint
+                            </label>
+                            <input
+                              type="text"
+                              value={fingerprint}
+                              onChange={(e) => setFingerprint(e.target.value)}
+                              placeholder="chrome"
+                              className="shlak-input w-full h-[38px] rounded-full px-3.5 text-[12.5px] font-mono"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {protocol === "vless" && security === "reality" && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                              Public Key (pbk)
+                            </label>
+                            <input
+                              type="text"
+                              value={publicKey}
+                              onChange={(e) => setPublicKey(e.target.value)}
+                              placeholder="Reality public key"
+                              className="shlak-input w-full h-[38px] rounded-full px-3.5 text-[12px] font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                              Short ID (sid) / Flow
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                value={shortId}
+                                onChange={(e) => setShortId(e.target.value)}
+                                placeholder="sid"
+                                className="shlak-input w-full h-[38px] rounded-full px-3 text-[12px] font-mono"
+                              />
+                              <input
+                                type="text"
+                                value={flow}
+                                onChange={(e) => setFlow(e.target.value)}
+                                placeholder="vision"
+                                className="shlak-input w-full h-[38px] rounded-full px-3 text-[12px] font-mono"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {transport !== "tcp" && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                              {transport === "grpc" ? "Service Name" : "Path"}
+                            </label>
+                            <input
+                              type="text"
+                              value={path}
+                              onChange={(e) => setPath(e.target.value)}
+                              placeholder={transport === "grpc" ? "grpc" : "/ws"}
+                              className="shlak-input w-full h-[38px] rounded-full px-3.5 text-[12.5px] font-mono"
+                            />
+                          </div>
+                          {transport !== "grpc" && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
+                                Host Header
+                              </label>
+                              <input
+                                type="text"
+                                value={hostHeader}
+                                onChange={(e) => setHostHeader(e.target.value)}
+                                placeholder="example.com"
+                                className="shlak-input w-full h-[38px] rounded-full px-3.5 text-[12.5px] font-mono"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -318,7 +708,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                   borderTop: "2px solid var(--danger-border-top)",
                   color: "var(--danger)",
                 }}
-                className="mt-3 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
+                className="mt-3 shrink-0 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
               >
                 {error}
               </div>
@@ -338,17 +728,17 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         color: "var(--danger)",
                       }
                 }
-                className="mt-3 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
+                className="mt-3 shrink-0 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
               >
                 {testNotice.text}
               </div>
             )}
 
             {/* Action buttons */}
-            <div className="grid grid-cols-2 gap-2.5 mt-5">
+            <div className="grid grid-cols-2 gap-2.5 mt-4 shrink-0">
               <button
                 type="button"
-                disabled={testing}
+                disabled={testing || busySub}
                 onClick={() => void handleTest()}
                 className="pill-control h-[42px] flex items-center justify-center gap-2 text-[14px] font-semibold cursor-pointer"
               >
@@ -361,10 +751,12 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
               </button>
               <button
                 type="button"
-                onClick={handleSave}
-                className="pill-primary h-[42px] text-[14px] font-semibold cursor-pointer"
+                disabled={busySub}
+                onClick={() => void handleSave()}
+                className="pill-primary h-[42px] flex items-center justify-center gap-2 text-[14px] font-semibold cursor-pointer"
               >
-                Сохранить
+                {busySub && <SpinnerIcon className="w-4 h-4 animate-orbit text-white" />}
+                {busySub ? "Загрузка..." : "Сохранить"}
               </button>
             </div>
           </div>

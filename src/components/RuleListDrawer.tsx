@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedModal } from "./AnimatedModal";
-import { CloseIcon, PlusIcon } from "./Icons";
+import { CheckIcon, CloseIcon, PlusIcon, SpinnerIcon } from "./Icons";
 import { parseRuleEntries } from "../utils/proxyParser";
+import { listRunningProcesses } from "../utils/tauri";
 
 interface RuleListDrawerProps {
   open: boolean;
@@ -11,6 +12,7 @@ interface RuleListDrawerProps {
   accent: "whitelist" | "blacklist";
   placeholder?: string;
   preserveCase?: boolean;
+  showRunningProcesses?: boolean;
   emptyText?: string;
   onChange: (next: string[]) => void;
   onClose: () => void;
@@ -24,12 +26,17 @@ export function RuleListDrawer({
   accent,
   placeholder = "vk.com, *.ru, 192.168.0.0/16...",
   preserveCase = false,
+  showRunningProcesses = false,
   emptyText = "Список пока пуст. Введите домен или IP выше.",
   onChange,
   onClose,
 }: RuleListDrawerProps) {
   const [input, setInput] = useState("");
   const [removingSet, setRemovingSet] = useState<Record<string, boolean>>({});
+  const [processes, setProcesses] = useState<string[]>([]);
+  const [procFilter, setProcFilter] = useState("");
+  const [loadingProcs, setLoadingProcs] = useState(false);
+
   const removeTimersRef = useRef<number[]>([]);
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -40,6 +47,24 @@ export function RuleListDrawer({
       removeTimersRef.current = [];
     };
   }, []);
+
+  const refreshProcesses = useCallback(async () => {
+    setLoadingProcs(true);
+    try {
+      const list = await listRunningProcesses();
+      setProcesses(list);
+    } catch {
+      setProcesses([]);
+    } finally {
+      setLoadingProcs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && showRunningProcesses) {
+      void refreshProcesses();
+    }
+  }, [open, showRunningProcesses, refreshProcesses]);
 
   const handleAdd = () => {
     const parsed = preserveCase
@@ -74,10 +99,29 @@ export function RuleListDrawer({
     removeTimersRef.current.push(t);
   };
 
+  const toggleProcess = (proc: string) => {
+    const exists = items.some((i) => i.toLowerCase() === proc.toLowerCase());
+    if (exists) {
+      onChange(items.filter((i) => i.toLowerCase() !== proc.toLowerCase()));
+    } else {
+      onChange([proc, ...items]);
+    }
+  };
+
+  const filteredProcesses = useMemo(() => {
+    const q = procFilter.trim().toLowerCase();
+    if (!q) return processes;
+    return processes.filter((p) => p.toLowerCase().includes(q));
+  }, [processes, procFilter]);
+
   return (
-    <AnimatedModal open={open} onClose={onClose} maxWidthClass="max-w-[440px]">
+    <AnimatedModal
+      open={open}
+      onClose={onClose}
+      maxWidthClass={showRunningProcesses ? "max-w-[500px]" : "max-w-[440px]"}
+    >
       {(requestClose) => (
-        <div className="max-h-[80vh] min-h-0 flex flex-col p-6">
+        <div className="max-h-[82vh] min-h-0 flex flex-col p-6">
           {/* Header */}
           <div className="flex items-start justify-between gap-3 mb-4 shrink-0">
             <div>
@@ -133,18 +177,18 @@ export function RuleListDrawer({
             </button>
           </div>
 
-          <div className="text-[12px] font-num font-semibold text-[var(--text-secondary)] mb-2.5 shrink-0 pl-1">
+          <div className="text-[12px] font-num font-semibold text-[var(--text-secondary)] mb-2 shrink-0 pl-1">
             Добавлено ({items.length})
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1 pt-0.5 pb-2">
+          <div className="overflow-y-auto pr-1 pt-0.5 pb-2 max-h-[160px] shrink-0">
             {items.length === 0 ? (
               <div
                 style={{
                   backgroundColor: "var(--bg-control)",
                   border: "1.5px dashed var(--border-glass)",
                 }}
-                className="animate-tab-enter rounded-[26px] py-8 px-4 text-center text-[13px] text-[var(--text-secondary)]"
+                className="animate-tab-enter rounded-[24px] py-5 px-4 text-center text-[12.5px] text-[var(--text-secondary)]"
               >
                 {emptyText}
               </div>
@@ -176,7 +220,7 @@ export function RuleListDrawer({
                       onClick={() => handleRemove(item)}
                       aria-label={`Удалить ${item}`}
                       title="Удалить"
-                      className="w-5 h-5 rounded-full flex items-center justify-center hover:bg-black/20 active:scale-85 transition-all cursor-pointer"
+                      className="w-5 h-5 rounded-full flex items-center justify-center hover:bg-black/20 active:scale-85 transition-transform cursor-pointer"
                     >
                       <CloseIcon className="w-3 h-3" />
                     </button>
@@ -185,6 +229,87 @@ export function RuleListDrawer({
               </div>
             )}
           </div>
+
+          {/* Running Processes Picker (for apps bypass) */}
+          {showRunningProcesses && (
+            <div className="mt-3 pt-3 border-t border-[var(--border-glass)] flex-1 min-h-0 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[12px] font-num font-semibold text-[var(--text-secondary)] pl-1">
+                  Запущенные процессы ({filteredProcesses.length})
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingProcs}
+                  onClick={() => void refreshProcesses()}
+                  className="pill-control h-[28px] px-3 text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {loadingProcs && <SpinnerIcon className="w-3 h-3 animate-orbit text-[var(--accent)]" />}
+                  Обновить
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={procFilter}
+                onChange={(e) => setProcFilter(e.target.value)}
+                placeholder="Фильтр процессов (discord, chrome, steam...)"
+                className="shlak-input w-full h-[36px] rounded-full px-3.5 text-[12.5px] shrink-0"
+              />
+
+              <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-1">
+                {loadingProcs && processes.length === 0 ? (
+                  <div className="py-6 text-center text-[12.5px] text-[var(--text-secondary)]">
+                    Сканирование процессов...
+                  </div>
+                ) : filteredProcesses.length === 0 ? (
+                  <div className="py-6 text-center text-[12.5px] text-[var(--text-secondary)]">
+                    Процессы не найдены
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 content-start">
+                    {filteredProcesses.map((proc) => {
+                      const checked = items.some(
+                        (i) => i.toLowerCase() === proc.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={proc}
+                          type="button"
+                          onClick={() => toggleProcess(proc)}
+                          style={
+                            checked
+                              ? {
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderTop: "2px solid var(--border-accent)",
+                                  color: "var(--text-primary)",
+                                }
+                              : {
+                                  backgroundColor: "var(--bg-control)",
+                                  borderTop: "2px solid var(--border-top)",
+                                  color: "var(--text-secondary)",
+                                }
+                          }
+                          className="btn-tactile inline-flex items-center gap-2 h-[32px] pl-2 pr-3 rounded-full text-[12px] font-mono cursor-pointer max-w-full"
+                        >
+                          <span
+                            style={
+                              checked
+                                ? { backgroundColor: "var(--accent)", color: "#ffffff" }
+                                : { backgroundColor: "var(--bg-shell)" }
+                            }
+                            className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 transition-colors"
+                          >
+                            {checked && <CheckIcon className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className="truncate max-w-[180px]">{proc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </AnimatedModal>

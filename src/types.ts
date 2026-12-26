@@ -4,6 +4,13 @@ export type DnsServer = "cloudflare" | "google" | "system";
 export type ThemeMode = "dark" | "light" | "system";
 export type TabId = "dashboard" | "proxies" | "requests" | "settings";
 export type ConnectionState = "disconnected" | "connecting" | "connected";
+export type ProxyProtocol =
+  | "socks5"
+  | "http"
+  | "vless"
+  | "vmess"
+  | "trojan"
+  | "shadowsocks";
 
 export interface ConnectionEntry {
   id: string;
@@ -21,11 +28,26 @@ export interface ConnectionEntry {
 export interface ProxyItem {
   id: string;
   name: string;
-  protocol: "socks5";
+  protocol: ProxyProtocol;
   host: string;
   port: number;
   username?: string;
   password?: string;
+  // Advanced protocol fields (VLESS / VMess / Trojan / Shadowsocks / HTTP TLS)
+  uuid?: string;
+  method?: string;
+  security?: "none" | "tls" | "reality";
+  sni?: string;
+  fingerprint?: string;
+  flow?: string;
+  publicKey?: string;
+  shortId?: string;
+  transport?: "tcp" | "ws" | "grpc" | "http";
+  path?: string;
+  hostHeader?: string;
+  alpn?: string;
+  insecure?: boolean;
+  // Runtime test telemetry
   latencyMs?: number | null;
   speedMbps?: number | null;
   exitIp?: string | null;
@@ -41,6 +63,7 @@ export interface AppSettings {
   dnsServer: DnsServer;
   lanBypass: boolean;
   blockQuic: boolean;
+  blockAds: boolean;
   theme: ThemeMode;
   minimizeToTray: boolean;
   autostart: boolean;
@@ -75,6 +98,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dnsServer: "cloudflare",
   lanBypass: true,
   blockQuic: false,
+  blockAds: false,
   theme: "dark",
   minimizeToTray: true,
   autostart: false,

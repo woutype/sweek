@@ -576,7 +576,7 @@ fn suggest_free_port(current: u16) -> u16 {
     pick_free_port().unwrap_or(20808)
 }
 
-fn pick_free_port() -> Option<u16> {
+pub fn pick_free_port() -> Option<u16> {
     std::net::TcpListener::bind("127.0.0.1:0")
         .ok()
         .and_then(|l| l.local_addr().ok())
@@ -593,8 +593,8 @@ fn runtime_config_path() -> Result<PathBuf, String> {
     Ok(dir.join("runtime-singbox.json"))
 }
 
-/// Resolves bundled sing-box binary across dev, portable, AppImage, deb, and Windows builds.
-fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
+/// Resolves bundled sing-box binary across dev, portable, AppImage, deb, macOS, and Windows builds.
+pub fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     #[cfg(target_os = "windows")]
@@ -603,7 +603,13 @@ fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
         "sing-box-x86_64-pc-windows-msvc.exe",
         "sing-box-x86_64-pc-windows-gnu.exe",
     ];
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    let names = [
+        "sing-box",
+        "sing-box-aarch64-apple-darwin",
+        "sing-box-x86_64-apple-darwin",
+    ];
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     let names = ["sing-box", "sing-box-x86_64-unknown-linux-gnu"];
 
     if let Ok(exe) = std::env::current_exe() {
@@ -886,6 +892,266 @@ fn cleanup_orphaned_singbox_windows(exec_bin: &Path) {
         .output();
 }
 
+const AD_TRACKER_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "adservice.google.com",
+    "pagead2.googlesyndication.com",
+    "an.yandex.ru",
+    "mc.yandex.ru",
+    "adfox.ru",
+    "yabs.yandex.ru",
+    "ads.vk.com",
+    "top-fwz1.mail.ru",
+    "ad.mail.ru",
+    "r.mail.ru",
+    "facebook.net",
+    "ads-twitter.com",
+    "ads.tiktok.com",
+    "analytics.tiktok.com",
+    "taboola.com",
+    "outbrain.com",
+    "criteo.com",
+    "criteo.net",
+    "adnxs.com",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "smartadserver.com",
+    "amazon-adsystem.com",
+    "appsflyer.com",
+    "adjust.com",
+    "branch.io",
+    "amplitude.com",
+    "mixpanel.com",
+    "hotjar.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "moatads.com",
+    "adsrvr.org",
+    "unityads.unity3d.com",
+    "vungle.com",
+    "applovin.com",
+    "chartboost.com",
+    "inmobi.com",
+    "mopub.com",
+    "flurry.com",
+    "bugsnag.com",
+    "sentry.io",
+];
+
+fn build_tls_object(proxy: &ProxyItem) -> Option<Value> {
+    let sec = proxy.security.as_deref().unwrap_or("none").to_lowercase();
+    if sec != "tls" && sec != "reality" {
+        return None;
+    }
+
+    let mut tls = serde_json::Map::new();
+    tls.insert("enabled".to_string(), json!(true));
+
+    let sni = proxy
+        .sni
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(proxy.host.trim());
+    if !sni.is_empty() {
+        tls.insert("server_name".to_string(), json!(sni));
+    }
+
+    if proxy.insecure == Some(true) {
+        tls.insert("insecure".to_string(), json!(true));
+    }
+
+    if let Some(alpn_raw) = proxy.alpn.as_deref() {
+        let alpns: Vec<&str> = alpn_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !alpns.is_empty() {
+            tls.insert("alpn".to_string(), json!(alpns));
+        }
+    }
+
+    let fp = proxy
+        .fingerprint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(if sec == "reality" { Some("chrome") } else { None });
+    if let Some(fingerprint) = fp {
+        tls.insert(
+            "utls".to_string(),
+            json!({
+                "enabled": true,
+                "fingerprint": fingerprint
+            }),
+        );
+    }
+
+    if sec == "reality" {
+        let mut reality = serde_json::Map::new();
+        reality.insert("enabled".to_string(), json!(true));
+        if let Some(pbk) = proxy.public_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            reality.insert("public_key".to_string(), json!(pbk));
+        }
+        if let Some(sid) = proxy.short_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            reality.insert("short_id".to_string(), json!(sid));
+        }
+        tls.insert("reality".to_string(), Value::Object(reality));
+    }
+
+    Some(Value::Object(tls))
+}
+
+fn build_transport_object(proxy: &ProxyItem) -> Option<Value> {
+    let tr = proxy.transport.as_deref().unwrap_or("tcp").to_lowercase();
+    match tr.as_str() {
+        "ws" => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_string(), json!("ws"));
+            if let Some(path) = proxy.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("path".to_string(), json!(path));
+            }
+            if let Some(hh) = proxy
+                .host_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("headers".to_string(), json!({ "Host": hh }));
+            }
+            Some(Value::Object(obj))
+        }
+        "grpc" => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_string(), json!("grpc"));
+            if let Some(sn) = proxy.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("service_name".to_string(), json!(sn));
+            }
+            Some(Value::Object(obj))
+        }
+        "http" => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_string(), json!("http"));
+            if let Some(path) = proxy.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("path".to_string(), json!(path));
+            }
+            if let Some(hh) = proxy
+                .host_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("host".to_string(), json!([hh]));
+            }
+            Some(Value::Object(obj))
+        }
+        _ => None,
+    }
+}
+
+/// Builds a sing-box outbound JSON object for any supported protocol.
+pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
+    let proto = proxy.protocol.trim().to_lowercase();
+    let mut obj = serde_json::Map::new();
+    obj.insert("tag".to_string(), json!("proxy"));
+    obj.insert("server".to_string(), json!(proxy.host.trim()));
+    obj.insert("server_port".to_string(), json!(proxy.port));
+
+    match proto.as_str() {
+        "http" => {
+            obj.insert("type".to_string(), json!("http"));
+            if let Some(user) = proxy.username.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("username".to_string(), json!(user));
+            }
+            if let Some(pass) = proxy.password.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("password".to_string(), json!(pass));
+            }
+            if let Some(tls) = build_tls_object(proxy) {
+                obj.insert("tls".to_string(), tls);
+            }
+        }
+        "vless" => {
+            obj.insert("type".to_string(), json!("vless"));
+            if let Some(uuid) = proxy.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("uuid".to_string(), json!(uuid));
+            }
+            if let Some(flow) = proxy.flow.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("flow".to_string(), json!(flow));
+            }
+            if let Some(tls) = build_tls_object(proxy) {
+                obj.insert("tls".to_string(), tls);
+            }
+            if let Some(tr) = build_transport_object(proxy) {
+                obj.insert("transport".to_string(), tr);
+            }
+        }
+        "vmess" => {
+            obj.insert("type".to_string(), json!("vmess"));
+            if let Some(uuid) = proxy.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("uuid".to_string(), json!(uuid));
+            }
+            let cipher = proxy
+                .method
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("auto");
+            obj.insert("security".to_string(), json!(cipher));
+            if let Some(tls) = build_tls_object(proxy) {
+                obj.insert("tls".to_string(), tls);
+            }
+            if let Some(tr) = build_transport_object(proxy) {
+                obj.insert("transport".to_string(), tr);
+            }
+        }
+        "trojan" => {
+            obj.insert("type".to_string(), json!("trojan"));
+            if let Some(pass) = proxy.password.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("password".to_string(), json!(pass));
+            }
+            if let Some(tls) = build_tls_object(proxy) {
+                obj.insert("tls".to_string(), tls);
+            }
+            if let Some(tr) = build_transport_object(proxy) {
+                obj.insert("transport".to_string(), tr);
+            }
+        }
+        "shadowsocks" => {
+            obj.insert("type".to_string(), json!("shadowsocks"));
+            let method = proxy
+                .method
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("aes-256-gcm");
+            obj.insert("method".to_string(), json!(method));
+            if let Some(pass) = proxy.password.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("password".to_string(), json!(pass));
+            }
+        }
+        _ => {
+            // Default: SOCKS5
+            obj.insert("type".to_string(), json!("socks"));
+            obj.insert("version".to_string(), json!("5"));
+            if let Some(user) = proxy.username.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("username".to_string(), json!(user));
+            }
+            if let Some(pass) = proxy.password.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("password".to_string(), json!(pass));
+            }
+        }
+    }
+
+    Value::Object(obj)
+}
+
 pub fn build_singbox_config_with_iface(
     proxy: &ProxyItem,
     settings: &AppSettings,
@@ -910,7 +1176,6 @@ pub fn build_singbox_config_with_iface(
             }));
         }
         _ => {
-            // Default: Cloudflare DoH over TCP through SOCKS5 proxy (prevents DNS leaks & works on TCP-only SOCKS5!)
             dns_servers.push(json!({
                 "type": "https",
                 "tag": "dns-remote",
@@ -933,11 +1198,14 @@ pub fn build_singbox_config_with_iface(
     })];
 
     if settings.capture_mode == "tun" {
-        let iface = tun_iface_override.unwrap_or(if cfg!(target_os = "windows") {
+        let default_iface = if cfg!(target_os = "windows") {
             "SweekTun"
+        } else if cfg!(target_os = "macos") {
+            "utun199"
         } else {
             "sweek0"
-        });
+        };
+        let iface = tun_iface_override.unwrap_or(default_iface);
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
@@ -951,28 +1219,10 @@ pub fn build_singbox_config_with_iface(
     }
 
     // 3. Outbounds
-    let mut socks_out = json!({
-        "type": "socks",
-        "tag": "proxy",
-        "server": proxy.host,
-        "server_port": proxy.port,
-        "version": "5"
-    });
-    if let Some(obj) = socks_out.as_object_mut() {
-        if let Some(user) = &proxy.username {
-            if !user.is_empty() {
-                obj.insert("username".to_string(), json!(user));
-            }
-        }
-        if let Some(pass) = &proxy.password {
-            if !pass.is_empty() {
-                obj.insert("password".to_string(), json!(pass));
-            }
-        }
-    }
+    let proxy_out = build_proxy_outbound(proxy);
 
     let outbounds = vec![
-        socks_out,
+        proxy_out,
         json!({
             "type": "direct",
             "tag": "direct"
@@ -999,7 +1249,7 @@ pub fn build_singbox_config_with_iface(
         }));
     }
 
-    // Never route traffic destined for the active proxy server itself back through the proxy (prevents TUN hairpin loops during proxy tests)
+    // Never route traffic destined for the active proxy server itself back through the proxy
     let proxy_host = proxy.host.trim();
     if let Ok(ip) = proxy_host.parse::<std::net::IpAddr>() {
         let cidr = match ip {
@@ -1022,6 +1272,13 @@ pub fn build_singbox_config_with_iface(
     }
 
     if settings.routing_mode == "rule" {
+        // Built-in offline Ad & Tracker blocker
+        if settings.block_ads {
+            let ad_list: Vec<&str> = AD_TRACKER_DOMAINS.to_vec();
+            dns_rules.push(json!({ "domain_suffix": ad_list.clone(), "action": "reject" }));
+            route_rules.push(json!({ "domain_suffix": ad_list, "action": "reject" }));
+        }
+
         // Blacklist -> action: reject
         let bl = classify_rule_list(&settings.blacklist);
         if !bl.domains.is_empty() {

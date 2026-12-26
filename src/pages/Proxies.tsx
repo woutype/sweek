@@ -9,6 +9,7 @@ import {
 } from "../components/Icons";
 import { ProxyItem } from "../types";
 import { ProxyModal } from "../components/ProxyModal";
+import { protocolLabel } from "../utils/proxyParser";
 
 interface ProxiesProps {
   proxies: ProxyItem[];
@@ -151,12 +152,14 @@ export function Proxies({
           >
             <PlusIcon className="w-7 h-7" />
           </div>
-          <div className="font-display text-[16.5px] font-semibold">Нет добавленных прокси</div>
-          <p className="text-[13.5px] text-[var(--text-secondary)] max-w-[390px] leading-relaxed">
-            Нажмите сюда, чтобы добавить SOCKS5 вручную или вставить строку формата{" "}
+          <div className="font-display text-[16.5px] font-semibold">Нет добавленных серверов</div>
+          <p className="text-[13.5px] text-[var(--text-secondary)] max-w-[420px] leading-relaxed">
+            Нажмите сюда, чтобы вставить{" "}
+            <span className="font-mono text-[var(--text-primary)]">vless://</span>,{" "}
+            <span className="font-mono text-[var(--text-primary)]">ss://</span>,{" "}
+            <span className="font-mono text-[var(--text-primary)]">trojan://</span>,{" "}
             <span className="font-mono text-[var(--text-primary)]">ip:port:user:pass</span>{" "}
-            либо{" "}
-            <span className="font-mono text-[var(--text-primary)]">socks5://...</span>
+            или URL подписки — протокол определится сам.
           </p>
         </button>
       ) : (
@@ -250,7 +253,7 @@ export function Proxies({
                 <div className="flex items-center justify-between gap-2 mt-2.5 pl-5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[12px] font-mono text-[var(--text-secondary)] truncate">
-                      SOCKS5 • {proxy.host}:{proxy.port}
+                      {protocolLabel(proxy.protocol)} • {proxy.host}:{proxy.port}
                     </span>
                     {proxy.speedMbps != null && !proxy.lastError && (
                       <span

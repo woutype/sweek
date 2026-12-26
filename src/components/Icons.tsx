@@ -44,10 +44,22 @@ export function SettingsIcon(props: IconProps) {
   );
 }
 
-export function MenuIcon(props: IconProps) {
+export function PanelLeftOpenIcon(props: IconProps) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" {...props}>
-      <path d="M5 7h14M5 12h10M5 17h14" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" fill="currentColor" fillOpacity="0.12" />
+      <path d="M9.5 4.5v15" />
+      <path d="m13.5 9.5 2.5 2.5-2.5 2.5" />
+    </svg>
+  );
+}
+
+export function PanelLeftCloseIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.5" fill="currentColor" fillOpacity="0.12" />
+      <path d="M9.5 4.5v15" />
+      <path d="m16 9.5-2.5 2.5 2.5 2.5" />
     </svg>
   );
 }

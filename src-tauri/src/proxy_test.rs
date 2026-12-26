@@ -1,6 +1,14 @@
+use crate::core as sweek_core;
 use crate::models::{ProxyItem, ProxyTestResult};
 use serde::Deserialize;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Deserialize)]
 struct IpWhoResponse {
@@ -67,6 +75,203 @@ fn build_proxy_client(proxy_url: &str) -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(7))
         .build()
         .map_err(|e| format!("Ошибка клиента: {e:?}"))
+}
+
+/// Tests any supported proxy protocol (SOCKS5, HTTP/HTTPS, VLESS, VMess, Trojan, Shadowsocks).
+pub async fn test_proxy(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestResult {
+    match proxy.protocol.trim().to_lowercase().as_str() {
+        "" | "socks5" | "socks" => test_socks5_proxy(proxy).await,
+        "http" => test_http_proxy(proxy).await,
+        _ => test_via_temp_singbox(app, proxy).await,
+    }
+}
+
+async fn test_http_proxy(proxy: &ProxyItem) -> ProxyTestResult {
+    let scheme = if proxy.security.as_deref() == Some("tls") {
+        "https"
+    } else {
+        "http"
+    };
+    let proxy_url = build_socks5_url(proxy, scheme);
+    let client = match build_proxy_client(&proxy_url) {
+        Ok(c) => c,
+        Err(e) => {
+            return ProxyTestResult {
+                ok: false,
+                latency_ms: None,
+                speed_mbps: None,
+                exit_ip: None,
+                country: None,
+                country_code: None,
+                error: Some(e),
+            };
+        }
+    };
+    match measure_real_ping(&client).await {
+        Ok(ping_ms) => {
+            let speed_mbps = measure_download_speed_mbps(&client).await;
+            let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
+            ProxyTestResult {
+                ok: true,
+                latency_ms: Some(ping_ms),
+                speed_mbps,
+                exit_ip,
+                country,
+                country_code,
+                error: None,
+            }
+        }
+        Err(e) => ProxyTestResult {
+            ok: false,
+            latency_ms: None,
+            speed_mbps: None,
+            exit_ip: None,
+            country: None,
+            country_code: None,
+            error: Some(format!("{e}. Проверьте данные HTTP-прокси.")),
+        },
+    }
+}
+
+/// Spawns a short-lived local sing-box instance on an ephemeral port to test VLESS/VMess/Trojan/SS.
+async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestResult {
+    let fail = |msg: String| ProxyTestResult {
+        ok: false,
+        latency_ms: None,
+        speed_mbps: None,
+        exit_ip: None,
+        country: None,
+        country_code: None,
+        error: Some(msg),
+    };
+
+    let bin = match sweek_core::resolve_singbox_binary(app) {
+        Ok(b) => b,
+        Err(e) => return fail(e),
+    };
+    let port = match sweek_core::pick_free_port() {
+        Some(p) => p,
+        None => return fail("Не удалось выделить локальный порт для теста".to_string()),
+    };
+
+    let outbound = sweek_core::build_proxy_outbound(proxy);
+    let cfg = serde_json::json!({
+        "log": { "level": "error" },
+        "inbounds": [{
+            "type": "mixed",
+            "tag": "test-in",
+            "listen": "127.0.0.1",
+            "listen_port": port
+        }],
+        "outbounds": [
+            outbound,
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "final": "proxy"
+        }
+    });
+
+    let cfg_path = std::env::temp_dir().join(format!(
+        "sweek-test-{}-{port}.json",
+        std::process::id()
+    ));
+    if let Err(e) = std::fs::write(&cfg_path, cfg.to_string()) {
+        return fail(format!("Ошибка временного конфига: {e}"));
+    }
+
+    let mut cmd = Command::new(&bin);
+    cmd.args(["run", "-c"])
+        .arg(&cfg_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&cfg_path);
+            return fail(format!("Не удалось запустить sing-box для теста: {e}"));
+        }
+    };
+
+    // Wait up to 2s for local test port to open
+    let addr = format!("127.0.0.1:{port}");
+    let mut ready = false;
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if matches!(
+            tokio::time::timeout(
+                Duration::from_millis(60),
+                tokio::net::TcpStream::connect(&addr),
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            ready = true;
+            break;
+        }
+    }
+
+    let result = if !ready {
+        fail("Некорректная конфигурация узла или сервер не отвечает".to_string())
+    } else {
+        let local_proxy_url = format!("socks5h://127.0.0.1:{port}");
+        match build_proxy_client(&local_proxy_url) {
+            Ok(client) => match measure_real_ping(&client).await {
+                Ok(ping_ms) => {
+                    let speed_mbps = measure_download_speed_mbps(&client).await;
+                    let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
+                    ProxyTestResult {
+                        ok: true,
+                        latency_ms: Some(ping_ms),
+                        speed_mbps,
+                        exit_ip,
+                        country,
+                        country_code,
+                        error: None,
+                    }
+                }
+                Err(e) => fail(format!("{e}. Проверьте параметры подключения.")),
+            },
+            Err(e) => fail(e),
+        }
+    };
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&cfg_path);
+    result
+}
+
+/// Fetches a remote subscription URL and returns its raw body (decoding happens on frontend or here).
+pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(6))
+        .user_agent("Sweek/0.2.4")
+        .build()
+        .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
+
+    let resp = client
+        .get(url.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось загрузить подписку: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Сервер подписки вернул HTTP {}", resp.status()));
+    }
+
+    resp.text()
+        .await
+        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))
 }
 
 /// Measures true proxy round-trip ping (like v2rayN / Clash urltest) using a keep-alive

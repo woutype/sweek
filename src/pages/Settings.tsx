@@ -13,11 +13,12 @@ import {
 import { GlassDropdown } from "../components/GlassDropdown";
 import { AppSettings, DnsServer, ThemeMode, UpdateProgress } from "../types";
 import { RuleListDrawer } from "../components/RuleListDrawer";
-import { checkCurrentIp, fetchLogs } from "../utils/tauri";
+import { checkCurrentIp, createDesktopShortcut, fetchLogs } from "../utils/tauri";
 
 interface SettingsProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onShowToast: (msg: string, type?: "success" | "error" | "info") => void;
   updateProgress: UpdateProgress | null;
   onApplyPendingUpdate: () => void;
 }
@@ -75,6 +76,7 @@ function ToggleSwitch({
 export function Settings({
   settings,
   onUpdateSettings,
+  onShowToast,
   updateProgress,
   onApplyPendingUpdate,
 }: SettingsProps) {
@@ -82,6 +84,7 @@ export function Settings({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [portDraft, setPortDraft] = useState(String(settings.localPort));
+  const [creatingShortcut, setCreatingShortcut] = useState(false);
 
   useEffect(() => {
     setPortDraft(String(settings.localPort));
@@ -100,6 +103,19 @@ export function Settings({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [logsOpen, logs]);
+
+  const handleCreateShortcut = async () => {
+    if (creatingShortcut) return;
+    setCreatingShortcut(true);
+    try {
+      const msg = await createDesktopShortcut();
+      onShowToast(msg, "success");
+    } catch (err) {
+      onShowToast(String(err), "error");
+    } finally {
+      setCreatingShortcut(false);
+    }
+  };
 
   const handleOpenLogs = async () => {
     const list = await fetchLogs();
@@ -258,7 +274,7 @@ export function Settings({
                   <div className="text-left min-w-0">
                     <div className="text-[14px] font-bold">Приложения (напрямую)</div>
                     <div className="text-[12px] text-[var(--text-secondary)] truncate">
-                      Исключения по процессу (Discord.exe и др.)
+                      Выбор из запущенных процессов или вручную
                     </div>
                   </div>
                 </div>
@@ -272,6 +288,19 @@ export function Settings({
                   <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </div>
               </button>
+
+              <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold">Блокировать рекламу и трекеры</div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                    Встроенный фильтр рекламных доменов (режим Rule)
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.blockAds}
+                  onChange={(blockAds) => onUpdateSettings({ blockAds })}
+                />
+              </div>
             </div>
           </section>
 
@@ -308,6 +337,18 @@ export function Settings({
                 Тест утечек
               </button>
             </div>
+
+            <button
+              type="button"
+              disabled={creatingShortcut}
+              onClick={() => void handleCreateShortcut()}
+              className="pill-control w-full h-[42px] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold cursor-pointer"
+            >
+              {creatingShortcut && (
+                <SpinnerIcon className="w-4 h-4 animate-orbit text-[var(--accent)] shrink-0" />
+              )}
+              Создать ярлык на рабочем столе
+            </button>
 
             {leakResult && (
               <div
@@ -542,7 +583,8 @@ export function Settings({
         accent="whitelist"
         placeholder="Discord.exe, discord, Telegram.exe..."
         preserveCase
-        emptyText="Список пуст. Введите имя процесса (например Discord.exe) или путь."
+        showRunningProcesses
+        emptyText="Список пуст. Выберите процесс ниже или введите имя вручную."
         onChange={(bypassApps) => onUpdateSettings({ bypassApps })}
         onClose={() => setRuleDrawer(null)}
       />

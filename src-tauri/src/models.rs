@@ -5,11 +5,24 @@ use serde::{Deserialize, Serialize};
 pub struct ProxyItem {
     pub id: String,
     pub name: String,
-    pub protocol: String, // "socks5"
+    pub protocol: String, // "socks5" | "http" | "vless" | "vmess" | "trojan" | "shadowsocks"
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub uuid: Option<String>,
+    pub method: Option<String>,
+    pub security: Option<String>,    // "none" | "tls" | "reality"
+    pub sni: Option<String>,
+    pub fingerprint: Option<String>,
+    pub flow: Option<String>,
+    pub public_key: Option<String>,
+    pub short_id: Option<String>,
+    pub transport: Option<String>,   // "tcp" | "ws" | "grpc" | "http"
+    pub path: Option<String>,
+    pub host_header: Option<String>,
+    pub alpn: Option<String>,
+    pub insecure: Option<bool>,
     pub latency_ms: Option<u64>,
     pub speed_mbps: Option<f64>,
     pub exit_ip: Option<String>,
@@ -27,12 +40,13 @@ pub struct AppSettings {
     pub dns_server: String,    // "cloudflare" | "google" | "system"
     pub lan_bypass: bool,
     pub block_quic: bool,
+    pub block_ads: bool,
     pub theme: String,         // "dark" | "light" | "system"
     pub minimize_to_tray: bool,
     pub autostart: bool,
     pub always_admin: bool,
     pub sidebar_expanded: bool,
-    pub last_tab: String,      // "dashboard" | "proxies" | "settings"
+    pub last_tab: String,      // "dashboard" | "proxies" | "requests" | "settings"
     pub whitelist: Vec<String>,
     pub blacklist: Vec<String>,
     pub bypass_apps: Vec<String>,
@@ -47,6 +61,7 @@ impl Default for AppSettings {
             dns_server: "cloudflare".to_string(),
             lan_bypass: true,
             block_quic: false,
+            block_ads: false,
             theme: "dark".to_string(),
             minimize_to_tray: true,
             autostart: false,

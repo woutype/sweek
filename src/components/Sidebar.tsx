@@ -1,4 +1,4 @@
-import { HomeIcon, MenuIcon, ProxyIcon, RequestsIcon, SettingsIcon } from "./Icons";
+import { HomeIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, ProxyIcon, RequestsIcon, SettingsIcon } from "./Icons";
 import { ConnectionState, TabId } from "../types";
 
 interface SidebarProps {
@@ -48,11 +48,13 @@ export function Sidebar({
           title={expanded ? "Свернуть меню" : "Развернуть меню"}
           className="pill-control w-11 h-11 flex items-center justify-center shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
-          <MenuIcon
-            className={`w-5 h-5 transition-transform duration-250 ease-out ${
-              expanded ? "rotate-90 text-[var(--accent)]" : ""
-            }`}
-          />
+          <span key={expanded ? "close" : "open"} className="animate-icon-pop flex">
+            {expanded ? (
+              <PanelLeftCloseIcon className="w-5 h-5 text-[var(--accent)]" />
+            ) : (
+              <PanelLeftOpenIcon className="w-5 h-5" />
+            )}
+          </span>
         </button>
 
         <div

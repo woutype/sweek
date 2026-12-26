@@ -19,7 +19,7 @@ import {
   RoutingMode,
 } from "../types";
 import { TrafficGraph } from "../components/TrafficGraph";
-import { formatBytes } from "../utils/proxyParser";
+import { formatBytes, protocolLabel } from "../utils/proxyParser";
 import { useLiveStats } from "../utils/liveStats";
 
 interface DashboardProps {
@@ -456,7 +456,7 @@ export function Dashboard({
                         {activeProxy.name}
                       </div>
                       <div className="text-[12px] font-mono text-[var(--text-secondary)] truncate">
-                        SOCKS5 • {activeProxy.host}:{activeProxy.port}
+                        {protocolLabel(activeProxy.protocol)} • {activeProxy.host}:{activeProxy.port}
                       </div>
                     </>
                   ) : (
@@ -675,7 +675,7 @@ export function Dashboard({
                       <div className="min-w-0">
                         <div className="text-[14.5px] font-bold truncate">{item.name}</div>
                         <div className="text-[12px] font-mono text-[var(--text-secondary)] truncate">
-                          SOCKS5 • {item.host}:{item.port}
+                          {protocolLabel(item.protocol)} • {item.host}:{item.port}
                         </div>
                       </div>
 
