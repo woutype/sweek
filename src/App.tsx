@@ -81,6 +81,8 @@ function computeCoreConfigSignature(data: AppData): string {
     tr: proxy.transport,
     path: proxy.path,
     hh: proxy.hostHeader,
+    alpn: proxy.alpn,
+    insecure: proxy.insecure,
     capture: s.captureMode,
     routing: s.routingMode,
     portLocal: s.localPort,
@@ -101,6 +103,45 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   requests: { title: "Запросы", subtitle: "Активные соединения через прокси" },
   settings: { title: "Настройки", subtitle: "Сеть, уведомления и система" },
 };
+
+function sanitizeAppData(raw: Partial<AppData> | null | undefined): AppData {
+  const rawSettings = (raw?.settings ?? {}) as Partial<AppSettings>;
+  const validTab: TabId =
+    rawSettings.lastTab === "proxies" ||
+    rawSettings.lastTab === "rules" ||
+    rawSettings.lastTab === "requests" ||
+    rawSettings.lastTab === "settings"
+      ? rawSettings.lastTab
+      : "dashboard";
+
+  const proxies = Array.isArray(raw?.proxies) ? raw.proxies : [];
+  const rawPort = Number(rawSettings.localPort);
+  const localPort =
+    Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535
+      ? rawPort
+      : DEFAULT_SETTINGS.localPort;
+
+  const activeProxyId =
+    typeof raw?.activeProxyId === "string" && proxies.some((p) => p.id === raw.activeProxyId)
+      ? raw.activeProxyId
+      : null;
+
+  return {
+    proxies,
+    activeProxyId,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...rawSettings,
+      localPort,
+      lastTab: validTab,
+      whitelist: Array.isArray(rawSettings.whitelist)
+        ? rawSettings.whitelist
+        : [...DEFAULT_SETTINGS.whitelist],
+      blacklist: Array.isArray(rawSettings.blacklist) ? rawSettings.blacklist : [],
+      bypassApps: Array.isArray(rawSettings.bypassApps) ? rawSettings.bypassApps : [],
+    },
+  };
+}
 
 function applyDocumentTheme(theme: AppSettings["theme"]) {
   const root = document.documentElement;
@@ -146,24 +187,8 @@ export function App() {
   );
   const toastTimerRef = useRef<number | null>(null);
   const toastCloseTimerRef = useRef<number | null>(null);
-
-  const handleCoreStartError = (err: unknown) => {
-    const msg = String(err);
-    if (msg === "NEEDS_ELEVATION") {
-      void relaunchAsAdmin(true).catch((e) => showToast(String(e)));
-      return;
-    }
-    if (msg.startsWith("PORT_IN_USE:")) {
-      const parts = msg.split(":");
-      const port = Number(parts[1]) || 10808;
-      const suggested = Number(parts[2]) || 10809;
-      setPortConflict({ port, suggested });
-      return;
-    }
-    showToast(msg);
-  };
-
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
+  const testingIdsRef = useRef<Set<string>>(new Set());
   const [compactMode, setCompactMode] = useState(false);
   const [compactMorphing, setCompactMorphing] = useState(false);
   const savedWindowSizeRef = useRef<{ width: number; height: number } | undefined>(undefined);
@@ -171,33 +196,35 @@ export function App() {
   const updateVersionRef = useRef<string | undefined>(undefined);
   const reloadCoreTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const windowRestoreTimerRef = useRef<number | null>(null);
+  const compactTimerRef = useRef<number | null>(null);
   const toggleConnectRef = useRef<() => void>(() => {});
   const latestDataRef = useRef<AppData>(data);
   const connectionStateRef = useRef<ConnectionState>("disconnected");
   connectionStateRef.current = connectionState;
-  /** Incremented on every connect/disconnect click; stale async connect steps bail out. */
+  /** Serializes startCore / stopCore lifecycle transitions in strict FIFO order. */
+  const coreQueueRef = useRef<Promise<void>>(Promise.resolve());
+  /** Incremented on every connect/disconnect/hot-reload/switch-while-connecting; stale async steps bail out. */
   const connectAttemptRef = useRef(0);
+  const startupPromiseRef = useRef<Promise<[AppData, number | null, boolean]> | null>(null);
+  const autoConnectConsumedRef = useRef(false);
 
-  /** Updates React state AND schedules debounced atomic write to disk. */
-  const mutateAndPersist = useCallback((updater: (prev: AppData) => AppData) => {
-    setData((prev) => {
-      const next = updater(prev);
-      latestDataRef.current = next;
-      try {
-        localStorage.setItem(THEME_CACHE_KEY, next.settings.theme);
-      } catch {
-        // ignore
-      }
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        void saveAppData(latestDataRef.current);
-      }, 300);
-      return next;
-    });
+  const enqueueCoreOp = useCallback((task: () => Promise<void>): Promise<void> => {
+    const next = coreQueueRef.current.then(task, task);
+    coreQueueRef.current = next;
+    return next;
   }, []);
 
-  const showToast = (text: string, type: ToastType = "error") => {
+  const flushPersistence = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await saveAppData(latestDataRef.current);
+  }, []);
+
+  const showToast = useCallback((text: string, type: ToastType = "error") => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     if (toastCloseTimerRef.current) {
       window.clearTimeout(toastCloseTimerRef.current);
@@ -205,48 +232,93 @@ export function App() {
     }
     setToast({ text, type, closing: false });
     toastTimerRef.current = window.setTimeout(() => {
-      dismissToast();
+      if (toastCloseTimerRef.current) window.clearTimeout(toastCloseTimerRef.current);
+      setToast((prev) => (prev ? { ...prev, closing: true } : null));
+      toastCloseTimerRef.current = window.setTimeout(() => {
+        toastCloseTimerRef.current = null;
+        setToast(null);
+      }, 160);
     }, 5200);
-  };
+  }, []);
 
-  const dismissToast = () => {
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     if (toastCloseTimerRef.current) window.clearTimeout(toastCloseTimerRef.current);
     setToast((prev) => (prev ? { ...prev, closing: true } : null));
     toastCloseTimerRef.current = window.setTimeout(() => {
       toastCloseTimerRef.current = null;
       setToast(null);
     }, 160);
-  };
+  }, []);
+
+  const handleCoreStartError = useCallback(
+    (err: unknown) => {
+      const msg = String(err);
+      if (msg === "NEEDS_ELEVATION") {
+        void flushPersistence()
+          .catch(() => {})
+          .then(() => relaunchAsAdmin(true))
+          .catch((e) => showToast(String(e)));
+        return;
+      }
+      if (msg.startsWith("PORT_IN_USE:")) {
+        const parts = msg.split(":");
+        const port = Number(parts[1]) || 10808;
+        const suggested = Number(parts[2]) || 10809;
+        setPortConflict({ port, suggested });
+        return;
+      }
+      showToast(msg);
+    },
+    [flushPersistence, showToast]
+  );
+
+  /** Updates React state AND schedules debounced atomic write to disk without side effects in updater. */
+  const mutateAndPersist = useCallback((updater: (prev: AppData) => AppData) => {
+    const next = updater(latestDataRef.current);
+    latestDataRef.current = next;
+    setData(next);
+    try {
+      localStorage.setItem(THEME_CACHE_KEY, next.settings.theme);
+    } catch {
+      // ignore
+    }
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveAppData(latestDataRef.current);
+    }, 300);
+  }, []);
 
   const triggerShellSettle = () => {
     setIsSettling(true);
     if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
     settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
       setIsSettling(false);
     }, 230);
   };
 
-  // Load persisted state from disk and sync live core status on startup
+  // Load persisted state from disk and sync live core status on startup (StrictMode-safe)
   useEffect(() => {
-    void Promise.all([loadAppData(), getCoreStatus(), takeAutoConnect()]).then(
-      ([loadedData, startedAtMs, autoConnect]) => {
-        const validTab: TabId =
-          loadedData.settings?.lastTab === "proxies" ||
-          loadedData.settings?.lastTab === "rules" ||
-          loadedData.settings?.lastTab === "requests" ||
-          loadedData.settings?.lastTab === "settings"
-            ? loadedData.settings.lastTab
-            : "dashboard";
+    let disposed = false;
+    let autoConnectTimer: number | null = null;
 
-        const hydrated: AppData = {
-          proxies: loadedData.proxies ?? [],
-          activeProxyId: loadedData.activeProxyId ?? null,
-          settings: {
-            ...DEFAULT_SETTINGS,
-            ...(loadedData.settings ?? {}),
-            lastTab: validTab,
-          },
-        };
+    if (!startupPromiseRef.current) {
+      startupPromiseRef.current = Promise.all([
+        loadAppData(),
+        getCoreStatus(),
+        takeAutoConnect(),
+      ]);
+    }
+
+    void startupPromiseRef.current
+      .then(([loadedData, startedAtMs, autoConnect]) => {
+        if (disposed) return;
+        const hydrated = sanitizeAppData(loadedData);
         latestDataRef.current = hydrated;
         applyDocumentTheme(hydrated.settings.theme);
         try {
@@ -261,13 +333,36 @@ export function App() {
         setData(hydrated);
         setLoaded(true);
 
-        if (autoConnect && startedAtMs == null && hydrated.activeProxyId) {
-          window.setTimeout(() => {
+        if (
+          autoConnect &&
+          !autoConnectConsumedRef.current &&
+          startedAtMs == null &&
+          hydrated.activeProxyId
+        ) {
+          autoConnectTimer = window.setTimeout(() => {
+            autoConnectTimer = null;
+            if (disposed || autoConnectConsumedRef.current) return;
+            autoConnectConsumedRef.current = true;
             toggleConnectRef.current();
           }, 120);
         }
+      })
+      .catch((err) => {
+        if (disposed) return;
+        console.error("Failed to initialize app state:", err);
+        const fallback = sanitizeAppData(null);
+        latestDataRef.current = fallback;
+        applyDocumentTheme(fallback.settings.theme);
+        setData(fallback);
+        setLoaded(true);
+      });
+
+    return () => {
+      disposed = true;
+      if (autoConnectTimer !== null) {
+        window.clearTimeout(autoConnectTimer);
       }
-    );
+    };
   }, []);
 
   // Automatic GitHub Releases update check on launch (if online)
@@ -341,6 +436,14 @@ export function App() {
         });
       },
       () => {
+        if (closeTimerRef.current) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        if (windowRestoreTimerRef.current) {
+          window.clearTimeout(windowRestoreTimerRef.current);
+          windowRestoreTimerRef.current = null;
+        }
         setWindowExiting(false);
       }
     ).then((fn) => {
@@ -390,7 +493,7 @@ export function App() {
 
   // Sync dynamic tray menu label & emerald status dot
   useEffect(() => {
-    void updateTrayState(connectionState);
+    void updateTrayState(connectionState).catch(() => {});
   }, [connectionState]);
 
   // Listen for tray "Включить VPN" / "Выключить VPN" clicks
@@ -447,7 +550,7 @@ export function App() {
         theme: resolvedTheme,
         animMs: data.settings.hudAnimMs,
         stayMs: data.settings.hudStayMs,
-      });
+      }).catch(() => {});
     } else if (connectionState === "disconnected" && prev === "connected") {
       void showHudNotification({
         connected: false,
@@ -460,7 +563,7 @@ export function App() {
         theme: resolvedTheme,
         animMs: data.settings.hudAnimMs,
         stayMs: data.settings.hudStayMs,
-      });
+      }).catch(() => {});
     }
   }, [
     connectionState,
@@ -498,23 +601,38 @@ export function App() {
     if (reloadCoreTimerRef.current) window.clearTimeout(reloadCoreTimerRef.current);
     reloadCoreTimerRef.current = window.setTimeout(() => {
       reloadCoreTimerRef.current = null;
-      if (connectionStateRef.current !== "connected") return;
-      const latest = latestDataRef.current;
-      const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId);
-      if (!proxy) return;
-      const attempt = connectAttemptRef.current;
-      prevSignatureRef.current = computeCoreConfigSignature(latest);
-      void startCore(proxy, latest.settings).catch((err) => {
+      const attempt = ++connectAttemptRef.current;
+      void enqueueCoreOp(async () => {
         if (attempt !== connectAttemptRef.current) return;
-        setConnectionState("disconnected");
-        handleCoreStartError(err);
+        if (connectionStateRef.current !== "connected") return;
+        const latest = latestDataRef.current;
+        const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId);
+        if (!proxy) return;
+        prevSignatureRef.current = computeCoreConfigSignature(latest);
+        try {
+          await startCore(proxy, latest.settings);
+          if (attempt !== connectAttemptRef.current) {
+            await stopCore().catch(() => {});
+          }
+        } catch (err) {
+          if (attempt !== connectAttemptRef.current) return;
+          setConnectionState("disconnected");
+          handleCoreStartError(err);
+        }
       });
     }, 350);
-  }, [loaded, coreConfigSignature, connectionState]);
+  }, [loaded, coreConfigSignature, connectionState, enqueueCoreOp, handleCoreStartError]);
 
   useEffect(
     () => () => {
       if (reloadCoreTimerRef.current) window.clearTimeout(reloadCoreTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (toastCloseTimerRef.current) window.clearTimeout(toastCloseTimerRef.current);
+      if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      if (windowRestoreTimerRef.current) window.clearTimeout(windowRestoreTimerRef.current);
+      if (compactTimerRef.current) window.clearTimeout(compactTimerRef.current);
     },
     []
   );
@@ -550,18 +668,31 @@ export function App() {
   };
 
   const handleWindowClose = () => {
-    void saveAppData(latestDataRef.current);
-    if (data.settings.minimizeToTray) {
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    if (windowRestoreTimerRef.current) window.clearTimeout(windowRestoreTimerRef.current);
+
+    if (latestDataRef.current.settings.minimizeToTray) {
       setWindowExiting(true);
-      window.setTimeout(() => {
-        void closeWindow(true).then(() => {
-          window.setTimeout(() => setWindowExiting(false), 60);
-        });
+      void flushPersistence().catch(() => {});
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        void closeWindow(true)
+          .catch(() => {})
+          .finally(() => {
+            windowRestoreTimerRef.current = window.setTimeout(() => {
+              windowRestoreTimerRef.current = null;
+              setWindowExiting(false);
+            }, 60);
+          });
       }, 155);
     } else {
       setWindowExiting(true);
-      window.setTimeout(() => {
-        void stopCore().finally(() => {
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        void Promise.all([
+          flushPersistence().catch(() => {}),
+          enqueueCoreOp(() => stopCore().catch(() => {})),
+        ]).finally(() => {
           void closeWindow(false);
         });
       }, 140);
@@ -572,34 +703,44 @@ export function App() {
     const attempt = ++connectAttemptRef.current;
     const isCancelled = () => attempt !== connectAttemptRef.current;
 
-    if (connectionState === "connected" || connectionState === "connecting") {
+    if (connectionStateRef.current === "connected" || connectionStateRef.current === "connecting") {
       if (reloadCoreTimerRef.current) {
         window.clearTimeout(reloadCoreTimerRef.current);
         reloadCoreTimerRef.current = null;
       }
       setConnectionState("disconnected");
       resetTotalTraffic();
-      await stopCore();
+      await enqueueCoreOp(async () => {
+        await stopCore().catch(() => {});
+      });
       return;
     }
 
-    if (!activeProxy) {
+    const initialProxy =
+      latestDataRef.current.proxies.find((p) => p.id === latestDataRef.current.activeProxyId) ??
+      null;
+    if (!initialProxy) {
       setActiveTab("proxies");
-      showToast("Сначала добавьте или выберите SOCKS5-прокси", "info");
+      showToast("Сначала добавьте или выберите прокси", "info");
       return;
     }
 
     setConnectionState("connecting");
 
-    const testRes = await testProxyConnection(activeProxy);
-    // User pressed "disconnect" (or the proxy changed) while the test was running.
-    if (isCancelled()) return;
+    const testRes = await testProxyConnection(initialProxy);
+    // User pressed "disconnect" or switched active proxy while test was running.
+    if (isCancelled() || latestDataRef.current.activeProxyId !== initialProxy.id) {
+      if (!isCancelled()) {
+        setConnectionState("disconnected");
+      }
+      return;
+    }
     if (!testRes.ok) {
       const errMsg = testRes.error ?? "Прокси не отвечает";
       mutateAndPersist((prev) => ({
         ...prev,
         proxies: prev.proxies.map((p) =>
-          p.id === activeProxy.id ? { ...p, lastError: errMsg } : p
+          p.id === initialProxy.id ? { ...p, lastError: errMsg } : p
         ),
       }));
       setConnectionState("disconnected");
@@ -610,7 +751,7 @@ export function App() {
     mutateAndPersist((prev) => ({
       ...prev,
       proxies: prev.proxies.map((p) =>
-        p.id === activeProxy.id
+        p.id === initialProxy.id
           ? {
               ...p,
               latencyMs: testRes.latencyMs,
@@ -624,28 +765,52 @@ export function App() {
       ),
     }));
 
-    try {
+    await enqueueCoreOp(async () => {
+      if (isCancelled()) return;
       const latest = latestDataRef.current;
-      const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId) ?? activeProxy;
-      prevSignatureRef.current = computeCoreConfigSignature(latest);
-      await startCore(proxy, latest.settings);
-      if (isCancelled()) {
-        // Disconnect was requested while sing-box was starting: make sure it is not left running.
-        if (connectionStateRef.current === "disconnected") await stopCore();
+      const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId);
+      if (!proxy || proxy.id !== initialProxy.id) {
+        if (!isCancelled()) {
+          setConnectionState("disconnected");
+        }
         return;
       }
-      resetTotalTraffic();
-      setConnectionState("connected");
-    } catch (err) {
-      if (isCancelled()) return;
-      setConnectionState("disconnected");
-      handleCoreStartError(err);
-    }
+      prevSignatureRef.current = computeCoreConfigSignature(latest);
+      try {
+        await startCore(proxy, latest.settings);
+        if (isCancelled()) {
+          await stopCore().catch(() => {});
+          return;
+        }
+        resetTotalTraffic();
+        setConnectionState("connected");
+      } catch (err) {
+        if (isCancelled()) return;
+        setConnectionState("disconnected");
+        handleCoreStartError(err);
+      }
+    });
   };
 
   toggleConnectRef.current = () => {
     void handleToggleConnect();
   };
+
+  const handleSelectProxy = useCallback(
+    (activeProxyId: string) => {
+      const prevActiveId = latestDataRef.current.activeProxyId;
+      if (
+        prevActiveId !== activeProxyId &&
+        connectionStateRef.current === "connecting"
+      ) {
+        connectAttemptRef.current++;
+        setConnectionState("disconnected");
+        void enqueueCoreOp(() => stopCore().catch(() => {}));
+      }
+      mutateAndPersist((prev) => ({ ...prev, activeProxyId }));
+    },
+    [enqueueCoreOp, mutateAndPersist]
+  );
 
   const handleAddOrUpdateProxies = (items: ProxyItem[], isEdit: boolean) => {
     mutateAndPersist((prev) => {
@@ -667,9 +832,12 @@ export function App() {
 
   const handleDeleteProxy = (id: string) => {
     const remainingCount = latestDataRef.current.proxies.filter((p) => p.id !== id).length;
-    if (remainingCount === 0 && connectionStateRef.current !== "disconnected") {
-      // The last proxy is gone: nothing to route through, so stop the core instead of
-      // leaving it running with a deleted upstream.
+    const isDeletingActiveWhileConnecting =
+      latestDataRef.current.activeProxyId === id && connectionStateRef.current === "connecting";
+    if (
+      (remainingCount === 0 && connectionStateRef.current !== "disconnected") ||
+      isDeletingActiveWhileConnecting
+    ) {
       connectAttemptRef.current++;
       if (reloadCoreTimerRef.current) {
         window.clearTimeout(reloadCoreTimerRef.current);
@@ -677,7 +845,7 @@ export function App() {
       }
       setConnectionState("disconnected");
       resetTotalTraffic();
-      void stopCore();
+      void enqueueCoreOp(() => stopCore().catch(() => {}));
     }
     mutateAndPersist((prev) => {
       const remaining = prev.proxies.filter((p) => p.id !== id);
@@ -692,6 +860,8 @@ export function App() {
   };
 
   const handleTestProxy = async (proxy: ProxyItem) => {
+    if (testingIdsRef.current.has(proxy.id)) return;
+    testingIdsRef.current.add(proxy.id);
     setTestingIds((prev) => ({ ...prev, [proxy.id]: true }));
     try {
       const res = await testProxyConnection(proxy);
@@ -712,18 +882,25 @@ export function App() {
         ),
       }));
     } finally {
-      setTestingIds((prev) => ({ ...prev, [proxy.id]: false }));
+      testingIdsRef.current.delete(proxy.id);
+      setTestingIds((prev) => {
+        const copy = { ...prev };
+        delete copy[proxy.id];
+        return copy;
+      });
     }
   };
 
   const handleTestAll = async () => {
-    const queue = [...data.proxies];
-    const concurrency = Math.min(4, queue.length);
+    const queueIds = latestDataRef.current.proxies.map((p) => p.id);
+    const concurrency = Math.min(4, queueIds.length);
     const workers = Array.from({ length: concurrency }, async () => {
-      while (queue.length > 0) {
-        const next = queue.shift();
-        if (next) {
-          await handleTestProxy(next);
+      while (queueIds.length > 0) {
+        const id = queueIds.shift();
+        if (!id) continue;
+        const fresh = latestDataRef.current.proxies.find((p) => p.id === id);
+        if (fresh) {
+          await handleTestProxy(fresh);
         }
       }
     });
@@ -737,7 +914,9 @@ export function App() {
 
     // Fade out current content quickly (110ms), then smoothly animate the native
     // window bounds at 60 FPS, and fade the new layout in as the window lands.
-    window.setTimeout(() => {
+    if (compactTimerRef.current) window.clearTimeout(compactTimerRef.current);
+    compactTimerRef.current = window.setTimeout(() => {
+      compactTimerRef.current = null;
       if (nextCompact) {
         // Switch to compact DOM before shrinking so the 12-col grid doesn't reflow
         // on every frame of the shrink animation.
@@ -779,7 +958,7 @@ export function App() {
     >
       {!compactMode && (
         <div
-          className={`shrink-0 flex transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`shrink-0 flex transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             compactMorphing ? "-translate-x-5 opacity-0" : "translate-x-0 opacity-100"
           }`}
         >
@@ -811,7 +990,7 @@ export function App() {
 
         <main
           key={`${compactMode ? "compact" : activeTab}`}
-          className={`flex-1 min-h-0 overflow-hidden will-change-[transform,opacity] transition-[transform,opacity] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`flex-1 min-h-0 overflow-hidden transition-[transform,opacity] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             compactMorphing
               ? "opacity-0 scale-[0.97] translate-y-1"
               : "opacity-100 scale-100 translate-y-0 animate-tab-enter"
@@ -825,9 +1004,7 @@ export function App() {
               settings={data.settings}
               compactMode={compactMode}
               onToggleConnect={() => void handleToggleConnect()}
-              onSelectProxy={(activeProxyId) =>
-                mutateAndPersist((prev) => ({ ...prev, activeProxyId }))
-              }
+              onSelectProxy={handleSelectProxy}
               onGoToProxies={() => {
                 if (compactMode) handleToggleCompactMode();
                 setActiveTab("proxies");
@@ -846,9 +1023,7 @@ export function App() {
               proxies={data.proxies}
               activeProxyId={data.activeProxyId}
               testingIds={testingIds}
-              onSelectProxy={(activeProxyId) =>
-                mutateAndPersist((prev) => ({ ...prev, activeProxyId }))
-              }
+              onSelectProxy={handleSelectProxy}
               onAddOrUpdateProxies={handleAddOrUpdateProxies}
               onDeleteProxy={handleDeleteProxy}
               onTestProxy={(p) => void handleTestProxy(p)}
@@ -920,14 +1095,16 @@ export function App() {
               className="h-2 w-full rounded-full overflow-hidden"
             >
               <div
-                className={`h-full rounded-full transition-all duration-200 ${
+                className={`h-full w-full origin-left rounded-full transition-transform duration-200 ${
                   updateProgress.stage === "error"
                     ? "bg-[var(--danger)]"
                     : updateProgress.percent >= 100
                       ? "bg-[var(--success)]"
                       : "bg-[var(--accent)]"
                 }`}
-                style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }}
+                style={{
+                  transform: `scaleX(${Math.max(0.04, Math.min(1, updateProgress.percent / 100))})`,
+                }}
               />
             </div>
 
@@ -1052,17 +1229,17 @@ export function App() {
         {/* Animated Shlak Pill Toast */}
         {toast && (
           <div
-            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[540px] rounded-full pl-5 pr-3 py-2.5 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)] text-[13.5px] font-medium leading-snug ${TOAST_STYLES[toast.type]} ${
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-2rem)] sm:max-w-[540px] rounded-[24px] pl-5 pr-3 py-2.5 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)] text-[13.5px] font-medium leading-snug ${TOAST_STYLES[toast.type]} ${
               toast.closing ? "animate-chip-out" : "animate-chip-pop"
             }`}
           >
-            <span className="selectable-text">{toast.text}</span>
+            <span className="selectable-text min-w-0 break-words">{toast.text}</span>
             <button
               type="button"
               onClick={dismissToast}
               aria-label="Закрыть уведомление"
               title="Закрыть"
-              className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+              className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-90 transition-[background-color,transform] cursor-pointer shrink-0"
             >
               <CloseIcon className="w-3.5 h-3.5" />
             </button>

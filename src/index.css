@@ -106,17 +106,27 @@ input,
 textarea,
 select,
 [tabindex] {
-  outline: none !important;
+  outline: none;
   box-shadow: none;
 }
 
-button:focus,
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+[tabindex]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 button:focus-visible,
-a:focus,
 a:focus-visible,
-[tabindex]:focus,
+select:focus-visible,
 [tabindex]:focus-visible {
-  outline: none !important;
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
 }
 
 input,
@@ -168,7 +178,7 @@ body {
 }
 
 .app-shell:not(.rounded-none) {
-  clip-path: inset(0 round 28px);
+  clip-path: inset(0 round 26px);
 }
 
 /* ---------- Flat Cards & Surfaces (2px soft top highlight) ---------- */
@@ -402,6 +412,11 @@ html.light .glass-sheet {
     border-radius 0.24s var(--ease);
 }
 
+.custom-select.is-portal.is-up .custom-select-shell {
+  top: auto;
+  bottom: 0;
+}
+
 .custom-select-shell:hover {
   background-color: var(--bg-control-active);
 }
@@ -616,6 +631,10 @@ html.light .orb-btn.is-idle {
   box-shadow: 0 8px 24px rgba(20, 22, 29, 0.08);
 }
 
+html.light .orb-btn.is-idle:hover:not(:disabled) {
+  background-color: var(--bg-card-hover);
+}
+
 .orb-btn.is-connecting {
   background-color: var(--accent-soft);
   color: var(--accent);
@@ -819,12 +838,10 @@ html.light .orb-btn.is-idle {
 
 .animate-tab-enter {
   animation: tab-enter 0.32s var(--ease) backwards;
-  will-change: transform, opacity;
 }
 
 .animate-card-enter {
   animation: card-enter 0.42s var(--ease) backwards;
-  will-change: transform, opacity;
 }
 
 .animate-card-exit {

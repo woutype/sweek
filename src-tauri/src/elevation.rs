@@ -1,6 +1,8 @@
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static AUTO_CONNECT_CONSUMED: AtomicBool = AtomicBool::new(false);
+static ADMIN_SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 /// Returns `true` once if the app was launched with `--auto-connect` (after UAC relaunch).
 pub fn take_auto_connect_flag() -> bool {
@@ -40,6 +42,7 @@ pub fn relaunch_as_admin(auto_connect: bool) -> Result<(), String> {
 /// Registers or removes the `RUNASADMIN` compatibility layer flag in Windows Registry
 /// so Windows remembers to always launch Sweek as Administrator.
 pub fn sync_always_admin(enabled: bool) {
+    let _guard = ADMIN_SYNC_LOCK.lock().ok();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

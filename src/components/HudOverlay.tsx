@@ -36,6 +36,19 @@ export function HudOverlay() {
     let unlistenShow: (() => void) | undefined;
     let unlistenHide: (() => void) | undefined;
     let disposed = false;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const cancelPendingRafs = () => {
+      if (raf1) {
+        window.cancelAnimationFrame(raf1);
+        raf1 = 0;
+      }
+      if (raf2) {
+        window.cancelAnimationFrame(raf2);
+        raf2 = 0;
+      }
+    };
 
     void listen<HudPayload>("hud-show", (event) => {
       const next = event.payload;
@@ -43,12 +56,17 @@ export function HudOverlay() {
       document.documentElement.classList.toggle("light", isLight);
       document.documentElement.classList.toggle("dark", !isLight);
 
+      cancelPendingRafs();
       setPayload(next);
       // Reset to off-screen first if changing position or re-triggering, then slide in on next frame
       setVisible(false);
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          setVisible(true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = 0;
+        raf2 = window.requestAnimationFrame(() => {
+          raf2 = 0;
+          if (!disposed) {
+            setVisible(true);
+          }
         });
       });
     }).then((fn) => {
@@ -57,6 +75,7 @@ export function HudOverlay() {
     });
 
     void listen("hud-hide", () => {
+      cancelPendingRafs();
       setVisible(false);
     }).then((fn) => {
       if (disposed) fn();
@@ -65,6 +84,7 @@ export function HudOverlay() {
 
     return () => {
       disposed = true;
+      cancelPendingRafs();
       unlistenShow?.();
       unlistenHide?.();
     };
@@ -82,7 +102,7 @@ export function HudOverlay() {
 
   return (
     <div
-      className={`w-screen h-screen bg-transparent pointer-events-none flex items-center px-3 overflow-hidden ${getJustifyClass(
+      className={`w-screen h-screen bg-transparent pointer-events-none flex items-center px-4 py-2 overflow-hidden ${getJustifyClass(
         pos
       )}`}
     >
@@ -95,8 +115,8 @@ export function HudOverlay() {
               ? "2px solid var(--success-border)"
               : "2px solid var(--border-top-strong)",
           boxShadow: isPreview
-            ? "0 10px 28px rgba(0, 0, 0, 0.35)"
-            : "0 14px 36px rgba(0, 0, 0, 0.52)",
+            ? "0 4px 12px rgba(0, 0, 0, 0.25)"
+            : "0 6px 16px rgba(0, 0, 0, 0.38)",
           transform: visible ? "translate3d(0, 0, 0) scale(1)" : getHiddenTransform(pos),
           opacity: visible ? (isPreview ? 0.62 : 1) : 0,
           transition: `transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${opacityMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,

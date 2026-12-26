@@ -43,36 +43,52 @@ function SmoothSparkline({
   const last = pts[pts.length - 1];
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-14 overflow-visible">
-      <defs>
-        <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
-      {/* Subtle baseline grid */}
-      <line
-        x1="0"
-        y1={height - 4}
-        x2={width}
-        y2={height - 4}
-        stroke="currentColor"
-        strokeOpacity="0.08"
-        strokeDasharray="3 4"
-      />
-      <path d={areaPath} fill={`url(#${fillId})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke={stroke}
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <div className="relative w-full h-14">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
+        className="w-full h-full overflow-visible"
+      >
+        <defs>
+          <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
+          </linearGradient>
+        </defs>
+        {/* Subtle baseline grid */}
+        <line
+          x1="0"
+          y1={height - 4}
+          x2={width}
+          y2={height - 4}
+          stroke="currentColor"
+          strokeOpacity="0.08"
+          strokeDasharray="3 4"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path d={areaPath} fill={`url(#${fillId})`} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={stroke}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
       {last && (
-        <circle cx={last.x} cy={last.y} r="3" fill={stroke} className="opacity-95" />
+        <span
+          aria-hidden="true"
+          style={{
+            top: `${(last.y / height) * 100}%`,
+            left: `${(last.x / width) * 100}%`,
+            backgroundColor: stroke,
+          }}
+          className="pointer-events-none absolute w-[6px] h-[6px] rounded-full -translate-x-1/2 -translate-y-1/2 opacity-95"
+        />
       )}
-    </svg>
+    </div>
   );
 }
 

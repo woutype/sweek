@@ -45,7 +45,7 @@ export function Sidebar({
         backgroundColor: "var(--bg-sidebar)",
         contain: "layout style",
       }}
-      className={`relative z-20 flex flex-col shrink-0 border-r border-[var(--border-glass)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] py-3.5 px-3 overflow-hidden ${
+      className={`relative z-20 flex flex-col shrink-0 border-r border-[var(--border-glass)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] py-3.5 px-3 overflow-hidden ${
         expanded ? "w-[196px]" : "w-[69px]"
       }`}
     >

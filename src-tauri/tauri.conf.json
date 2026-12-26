@@ -26,7 +26,16 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: asset:; connect-src ipc: http://ipc.localhost https://ipc.localhost",
+      "capabilities": [
+        "default",
+        {
+          "identifier": "hud-minimal",
+          "description": "Minimal event-only capability for HUD overlay",
+          "windows": ["hud"],
+          "permissions": ["core:event:default"]
+        }
+      ]
     }
   },
   "bundle": {

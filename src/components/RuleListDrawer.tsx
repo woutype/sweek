@@ -46,6 +46,16 @@ export function RuleListDrawer({
   itemsRef.current = items;
 
   useEffect(() => {
+    if (!open) {
+      for (const t of removeTimersRef.current) window.clearTimeout(t);
+      removeTimersRef.current = [];
+      setInput("");
+      setProcFilter("");
+      setRemovingSet({});
+    }
+  }, [open]);
+
+  useEffect(() => {
     return () => {
       for (const t of removeTimersRef.current) window.clearTimeout(t);
       removeTimersRef.current = [];
@@ -89,8 +99,10 @@ export function RuleListDrawer({
   };
 
   const handleRemove = (target: string) => {
+    if (removingSet[target]) return;
     setRemovingSet((prev) => ({ ...prev, [target]: true }));
     const t = window.setTimeout(() => {
+      removeTimersRef.current = removeTimersRef.current.filter((id) => id !== t);
       const next = itemsRef.current.filter((i) => i !== target);
       itemsRef.current = next;
       onChange(next);
@@ -189,7 +201,14 @@ export function RuleListDrawer({
               <button
                 type="button"
                 disabled={!canReset}
-                onClick={onReset}
+                onClick={() => {
+                  for (const t of removeTimersRef.current) window.clearTimeout(t);
+                  removeTimersRef.current = [];
+                  setRemovingSet({});
+                  setInput("");
+                  setProcFilter("");
+                  onReset();
+                }}
                 className="pill-control h-[28px] px-3 text-[11.5px] font-semibold text-[var(--text-secondary)] hover:!text-[var(--danger)] cursor-pointer disabled:opacity-35"
               >
                 Сбросить

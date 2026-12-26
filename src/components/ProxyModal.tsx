@@ -542,13 +542,27 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                           Пароль
                         </label>
-                        <input
-                          type={showPass ? "text" : "password"}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Пароль"
-                          className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
-                        />
+                        <div className="relative">
+                          <input
+                            type={showPass ? "text" : "password"}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Пароль"
+                            className="shlak-input w-full h-[40px] rounded-full pl-4 pr-10 text-[13px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPass((v) => !v)}
+                            aria-label={showPass ? "Скрыть пароль" : "Показать пароль"}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            {showPass ? (
+                              <EyeOffIcon className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeIcon className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -558,13 +572,27 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                         Пароль Trojan
                       </label>
-                      <input
-                        type={showPass ? "text" : "password"}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Пароль"
-                        className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showPass ? "text" : "password"}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Пароль"
+                          className="shlak-input w-full h-[40px] rounded-full pl-4 pr-10 text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPass((v) => !v)}
+                          aria-label={showPass ? "Скрыть пароль" : "Показать пароль"}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {showPass ? (
+                            <EyeOffIcon className="w-3.5 h-3.5" />
+                          ) : (
+                            <EyeIcon className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   )}
 

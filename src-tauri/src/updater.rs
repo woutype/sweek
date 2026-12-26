@@ -1,15 +1,30 @@
 use crate::LogState;
 use crate::core::CoreManager;
+use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/woutype/sweek/releases/download/";
+
 #[derive(Default)]
 pub struct PendingUpdateState(pub Mutex<Option<(PathBuf, String)>>);
+
+#[derive(Debug, Clone)]
+pub struct CheckedRelease {
+    pub download_url: String,
+    pub asset_name: String,
+    pub expected_sha256: Option<String>,
+}
+
+#[derive(Default)]
+pub struct CheckedUpdateState(pub Mutex<Option<CheckedRelease>>);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,20 +95,124 @@ fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 fn is_portable_mode() -> bool {
+    #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some() {
         return true;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("portable").exists() || dir.join("data").is_dir() {
-                return true;
+    storage::is_portable_dir_active().is_some()
+}
+
+fn validate_asset_name(asset_name: &str) -> Result<String, String> {
+    if asset_name.is_empty()
+        || asset_name == "."
+        || asset_name == ".."
+        || !asset_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(format!("Некорректное имя файла обновления: {asset_name}"));
+    }
+    Ok(asset_name.to_string())
+}
+
+fn validate_release_download_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with(RELEASE_DOWNLOAD_PREFIX)
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Недопустимый источник обновления".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Некорректный URL обновления".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return Err("Недопустимый хост источника обновления".to_string());
+    }
+    Ok(())
+}
+
+fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim();
+        let file_part = parts.next()?.trim().trim_start_matches('*');
+        let file_base = Path::new(file_part)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(file_part);
+        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && file_base == asset_name
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+async fn fetch_expected_sha256(
+    client: &reqwest::Client,
+    assets: &[GhAsset],
+    asset_name: &str,
+) -> Option<String> {
+    let sums_asset = assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt" || a.name == "SHA256SUMS")?;
+    if validate_release_download_url(&sums_asset.browser_download_url).is_err() {
+        return None;
+    }
+    let resp = client
+        .get(&sums_asset.browser_download_url)
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    if resp.content_length().unwrap_or(0) > 64 * 1024 {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    if text.len() > 64 * 1024 {
+        return None;
+    }
+    parse_sha256_for_asset(&text, asset_name)
+}
+
+fn update_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .or_else(|| {
+            storage::data_file_path()
+                .parent()
+                .map(|p| p.join("cache"))
+        })
+        .ok_or_else(|| "Не удалось определить папку кеша для обновлений".to_string())?;
+    let dir = base.join("updates");
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Не удалось создать папку кеша обновлений: {e}"))?;
+    storage::set_private_dir_perms(&dir);
+    Ok(dir)
+}
+
+fn cleanup_stale_update_files(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            } else {
+                let _ = fs::remove_file(&p);
             }
         }
     }
-    false
 }
 
-/// Picks the matching asset from the 4 official release artifacts:
+/// Picks the matching asset from the official release artifacts:
 /// 1) Sweek-Linux-x64.deb
 /// 2) Sweek-Linux-x64-Portable.AppImage
 /// 3) Sweek-Windows-x64-Setup.exe
@@ -138,7 +257,7 @@ fn select_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
     }
 }
 
-pub async fn check_github_update(logs: &LogState) -> Result<UpdateInfo, String> {
+pub async fn check_github_update(app: &AppHandle, logs: &LogState) -> Result<UpdateInfo, String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("Sweek/{CURRENT_VERSION}"))
         .timeout(Duration::from_secs(10))
@@ -170,6 +289,29 @@ pub async fn check_github_update(logs: &LogState) -> Result<UpdateInfo, String> 
     let has_update = is_newer(&latest_clean, CURRENT_VERSION);
     let chosen = select_asset(&release.assets);
 
+    let mut verified_download_url: Option<String> = None;
+    let mut verified_asset_name: Option<String> = None;
+
+    if let Some(asset) = chosen {
+        if validate_release_download_url(&asset.browser_download_url).is_ok() {
+            if let Ok(safe_name) = validate_asset_name(&asset.name) {
+                let expected_sha256 =
+                    fetch_expected_sha256(&client, &release.assets, &safe_name).await;
+                if let Some(checked_state) = app.try_state::<CheckedUpdateState>() {
+                    if let Ok(mut guard) = checked_state.0.lock() {
+                        *guard = Some(CheckedRelease {
+                            download_url: asset.browser_download_url.clone(),
+                            asset_name: safe_name.clone(),
+                            expected_sha256,
+                        });
+                    }
+                }
+                verified_download_url = Some(asset.browser_download_url.clone());
+                verified_asset_name = Some(safe_name);
+            }
+        }
+    }
+
     if has_update {
         logs.push(format!(
             "[Updater] Найдено обновление: v{latest_clean} (текущая v{CURRENT_VERSION})"
@@ -185,8 +327,8 @@ pub async fn check_github_update(logs: &LogState) -> Result<UpdateInfo, String> 
         current_version: CURRENT_VERSION.to_string(),
         latest_version: latest_clean,
         release_url: release.html_url,
-        download_url: chosen.map(|a| a.browser_download_url.clone()),
-        asset_name: chosen.map(|a| a.name.clone()),
+        download_url: verified_download_url,
+        asset_name: verified_asset_name,
         notes: release.body,
     })
 }
@@ -209,22 +351,53 @@ pub async fn download_and_install_update(
     asset_name: &str,
     logs: &LogState,
 ) -> Result<(), String> {
-    logs.push(format!("[Updater] Скачивание обновления {asset_name}..."));
+    validate_release_download_url(download_url)?;
+    let safe_name = validate_asset_name(asset_name)?;
+
+    let expected_sha256 = if let Some(checked_state) = app.try_state::<CheckedUpdateState>() {
+        let guard = checked_state
+            .0
+            .lock()
+            .map_err(|_| "Внутренняя ошибка состояния обновления".to_string())?;
+        if let Some(ref checked) = *guard {
+            if checked.download_url != download_url.trim() || checked.asset_name != safe_name {
+                return Err("Параметры обновления не совпадают с проверенным релизом".to_string());
+            }
+            checked.expected_sha256.clone()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    logs.push(format!("[Updater] Скачивание обновления {safe_name}..."));
     emit_update_progress(
         app,
         "downloading",
         0,
-        format!("Подключение к GitHub Releases ({asset_name})..."),
+        format!("Подключение к GitHub Releases ({safe_name})..."),
     );
 
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 6 {
+            return attempt.error("Слишком много перенаправлений");
+        }
+        if attempt.url().scheme() != "https" {
+            return attempt.error("Небезопасный редирект обновления (не HTTPS)");
+        }
+        attempt.follow()
+    });
+
     let client = reqwest::Client::builder()
+        .redirect(redirect_policy)
         .user_agent(format!("Sweek/{CURRENT_VERSION}"))
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
 
     let mut resp = client
-        .get(download_url)
+        .get(download_url.trim())
         .send()
         .await
         .map_err(|e| format!("Не удалось скачать обновление: {e}"))?;
@@ -236,36 +409,51 @@ pub async fn download_and_install_update(
     }
 
     let total_len = resp.content_length();
-    let temp_dir = std::env::temp_dir().join("sweek-update");
-    let _ = fs::create_dir_all(&temp_dir);
-    // The asset name comes from the GitHub API: keep only the bare file name so it
-    // can never escape the temp directory.
-    let safe_name = std::path::Path::new(asset_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .ok_or_else(|| format!("Некорректное имя файла обновления: {asset_name}"))?
-        .to_string();
-    let file_path = temp_dir.join(&safe_name);
-    let file = fs::File::create(&file_path)
-        .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?;
+    let cache_dir = update_cache_dir(app)?;
+    cleanup_stale_update_files(&cache_dir);
+
+    let part_path = cache_dir.join(format!("{safe_name}.part"));
+    let file_path = cache_dir.join(&safe_name);
+
+    let file = {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(&part_path)
+            .map_err(|e| format!("Не удалось создать файл обновления: {e}"))?
+    };
     let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
 
     let mut downloaded_bytes: usize = 0;
     let mut last_emit = Instant::now();
     let mut last_percent: u8 = 0;
 
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        let msg = format!("Ошибка чтения файла обновления: {e}");
-        emit_update_progress(app, "error", last_percent, msg.clone());
-        msg
-    })? {
-        use std::io::Write;
-        writer.write_all(&chunk).map_err(|e| {
+    loop {
+        let chunk = match resp.chunk().await {
+            Ok(Some(c)) => c,
+            Ok(None) => break,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(&part_path);
+                let msg = format!("Ошибка чтения файла обновления: {e}");
+                emit_update_progress(app, "error", last_percent, msg.clone());
+                return Err(msg);
+            }
+        };
+
+        if let Err(e) = writer.write_all(&chunk) {
+            drop(writer);
+            let _ = fs::remove_file(&part_path);
             let msg = format!("Не удалось записать файл обновления: {e}");
             emit_update_progress(app, "error", last_percent, msg.clone());
-            msg
-        })?;
+            return Err(msg);
+        }
+        hasher.update(&chunk);
         downloaded_bytes += chunk.len();
 
         let percent = match total_len {
@@ -282,23 +470,45 @@ pub async fn download_and_install_update(
             let msg = match total_len {
                 Some(total) if total > 0 => {
                     let total_mb = total as f64 / (1024.0 * 1024.0);
-                    format!("Скачивание {asset_name}: {downloaded_mb:.1} / {total_mb:.1} МБ")
+                    format!("Скачивание {safe_name}: {downloaded_mb:.1} / {total_mb:.1} МБ")
                 }
-                _ => format!("Скачивание {asset_name}: {downloaded_mb:.1} МБ"),
+                _ => format!("Скачивание {safe_name}: {downloaded_mb:.1} МБ"),
             };
             emit_update_progress(app, "downloading", percent, msg);
         }
     }
 
-    use std::io::Write;
-    writer
-        .flush()
-        .map_err(|e| format!("Не удалось сохранить файл обновления: {e}"))?;
+    if let Err(e) = writer.flush() {
+        drop(writer);
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("Не удалось сохранить файл обновления: {e}"));
+    }
     drop(writer);
+
+    if let Some(expected_hex) = expected_sha256 {
+        let digest = hasher.finalize();
+        let mut actual_hex = String::with_capacity(64);
+        for b in digest {
+            actual_hex.push_str(&format!("{b:02x}"));
+        }
+        if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
+            let _ = fs::remove_file(&part_path);
+            let msg = "Контрольная сумма SHA-256 обновления не совпала".to_string();
+            emit_update_progress(app, "error", 0, msg.clone());
+            return Err(msg);
+        }
+        logs.push("[Updater] Контрольная сумма SHA-256 подтверждена".to_string());
+    }
+
+    fs::rename(&part_path, &file_path).map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        format!("Не удалось подготовить файл обновления: {e}")
+    })?;
+    storage::set_private_file_perms(&file_path);
 
     if let Some(pending) = app.try_state::<PendingUpdateState>() {
         if let Ok(mut guard) = pending.0.lock() {
-            *guard = Some((file_path, asset_name.to_string()));
+            *guard = Some((file_path, safe_name));
         }
     }
 
@@ -326,13 +536,14 @@ pub fn apply_pending_update(app: &AppHandle, logs: &LogState) -> Result<(), Stri
         return Err("Нет скачанного обновления для установки".to_string());
     };
 
+    let safe_name = validate_asset_name(&asset_name)?;
     emit_update_progress(app, "installing", 100, "Остановка прокси и установка обновления...");
 
     if let Some(cm) = app.try_state::<CoreManager>() {
         cm.stop(Some(logs));
     }
 
-    apply_update_and_relaunch(&file_path, &asset_name)?;
+    apply_update_and_relaunch(&file_path, &safe_name)?;
     app.exit(0);
     Ok(())
 }
@@ -347,6 +558,7 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
+        let pid_str = std::process::id().to_string();
 
         if asset_name.ends_with(".AppImage") {
             if let Ok(mut meta) = fs::metadata(file_path).map(|m| m.permissions()) {
@@ -355,15 +567,21 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
             }
 
             if let Ok(current_appimage) = std::env::var("APPIMAGE") {
-                let script = format!(
-                    "sleep 1.2 && mv -f \"{}\" \"{}\" && chmod +x \"{}\" && nohup \"{}\" >/dev/null 2>&1 &",
-                    file_path.display(),
-                    current_appimage,
-                    current_appimage,
-                    current_appimage
-                );
+                let script = r#"
+old_pid="$1"
+src="$2"
+dst="$3"
+i=0
+while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
+mv -f "$src" "$dst" && chmod +x "$dst" && nohup "$dst" >/dev/null 2>&1 &
+"#;
                 Command::new("sh")
-                    .args(["-c", &script])
+                    .args(["-c", script, "sweek-update", &pid_str])
+                    .arg(file_path)
+                    .arg(&current_appimage)
                     .spawn()
                     .map_err(|e| format!("Не удалось запустить обновление AppImage: {e}"))?;
                 return Ok(());
@@ -380,13 +598,21 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
             let relaunch = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "sweek".to_string());
-            let script = format!(
-                "sleep 0.8 && pkexec dpkg -i \"{}\" && nohup \"{}\" >/dev/null 2>&1 &",
-                file_path.display(),
-                relaunch
-            );
+            let script = r#"
+old_pid="$1"
+deb="$2"
+exe="$3"
+i=0
+while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
+pkexec dpkg -i "$deb" && rm -f "$deb" && nohup "$exe" >/dev/null 2>&1 &
+"#;
             Command::new("sh")
-                .args(["-c", &script])
+                .args(["-c", script, "sweek-deb-update", &pid_str])
+                .arg(file_path)
+                .arg(&relaunch)
                 .spawn()
                 .map_err(|e| format!("Не удалось запустить установщик .deb: {e}"))?;
             return Ok(());
@@ -398,9 +624,6 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
     #[cfg(target_os = "windows")]
     {
         if asset_name.ends_with(".exe") {
-            // NSIS silent update + relaunch
-            // Relaunch the exe that is running now (works for per-user and per-machine installs);
-            // fall back to the default per-user location.
             let current = std::env::current_exe()
                 .map(|p| ps_quote(&p.display().to_string()))
                 .unwrap_or_default();
@@ -423,13 +646,17 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
             let install_dir = exe
                 .parent()
                 .ok_or_else(|| "Не удалось определить папку установки".to_string())?;
-            let extract_dir = std::env::temp_dir().join("sweek-update-extracted");
+            let extract_dir = file_path
+                .parent()
+                .map(|p| p.join("extracted"))
+                .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-extracted"));
 
             let ps_script = format!(
                 "Start-Sleep -Seconds 2; \
                  if (Test-Path '{ext}') {{ Remove-Item -Recurse -Force '{ext}' }}; \
                  Expand-Archive -Path '{zip}' -DestinationPath '{ext}' -Force; \
                  Get-ChildItem -Path '{ext}' -Force | ForEach-Object {{ Copy-Item -Path $_.FullName -Destination '{dst}' -Recurse -Force }}; \
+                 Remove-Item -Recurse -Force '{ext}' -ErrorAction SilentlyContinue; \
                  Start-Process -FilePath '{exe}'",
                 ext = ps_quote(&extract_dir.display().to_string()),
                 zip = ps_quote(&file_path.display().to_string()),
@@ -452,5 +679,41 @@ fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<()
     {
         let _ = (file_path, asset_name);
         Err("Автообновление поддерживается на Linux и Windows".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_release_urls_and_asset_names() {
+        assert!(validate_asset_name("Sweek-Linux-x64.deb").is_ok());
+        assert!(validate_asset_name("../evil").is_err());
+        assert!(validate_asset_name("foo/bar").is_err());
+        assert!(validate_asset_name("foo bar").is_err());
+
+        assert!(validate_release_download_url(
+            "https://github.com/woutype/sweek/releases/download/v0.2.5/Sweek-Linux-x64.deb"
+        )
+        .is_ok());
+        assert!(validate_release_download_url(
+            "https://evil.example.com/Sweek-Linux-x64.deb"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "http://github.com/woutype/sweek/releases/download/v0.2.5/a.deb"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn parses_sha256sums() {
+        let txt = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Sweek-Linux-x64.deb\n";
+        assert_eq!(
+            parse_sha256_for_asset(txt, "Sweek-Linux-x64.deb").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert!(parse_sha256_for_asset(txt, "other.deb").is_none());
     }
 }

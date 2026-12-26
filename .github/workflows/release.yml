@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
@@ -23,13 +23,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - name: Fetch sing-box sidecar binaries
         run: python3 scripts/fetch-sing-box.py
 
       - name: Build Linux .deb and Portable .AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           npm ci
           npx tauri build --bundles deb,appimage
@@ -53,8 +60,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - name: Fetch sing-box sidecar binaries
         run: python scripts/fetch-sing-box.py
@@ -90,8 +102,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - name: Fetch sing-box sidecar binaries for macOS
         run: python3 scripts/fetch-sing-box.py --macos
@@ -105,9 +122,9 @@ jobs:
         run: |
           mkdir -p release-files dist-portable/Sweek-Portable
           cp src-tauri/target/release/bundle/dmg/*.dmg release-files/Sweek-macOS-arm64.dmg
-          cp -R src-tauri/target/release/bundle/macos/Sweek.app dist-portable/Sweek-Portable/Sweek.app
+          ditto src-tauri/target/release/bundle/macos/Sweek.app dist-portable/Sweek-Portable/Sweek.app
           touch dist-portable/Sweek-Portable/portable
-          (cd dist-portable && zip -r ../release-files/Sweek-macOS-arm64-Portable.zip Sweek-Portable)
+          ditto -c -k --sequesterRsrc --keepParent dist-portable/Sweek-Portable release-files/Sweek-macOS-arm64-Portable.zip
 
       - uses: actions/upload-artifact@v4
         with:
@@ -117,6 +134,8 @@ jobs:
   publish-release:
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/download-artifact@v4
@@ -124,7 +143,11 @@ jobs:
           path: all-artifacts
           merge-multiple: true
 
-      - name: Publish GitHub Release with all 6 files
+      - name: Generate SHA256SUMS.txt
+        run: |
+          (cd all-artifacts && sha256sum Sweek-* > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release with all artifacts and checksums
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
@@ -135,3 +158,4 @@ jobs:
             all-artifacts/Sweek-Windows-x64-Portable.zip
             all-artifacts/Sweek-macOS-arm64.dmg
             all-artifacts/Sweek-macOS-arm64-Portable.zip
+            all-artifacts/SHA256SUMS.txt

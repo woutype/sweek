@@ -131,6 +131,13 @@ export function Settings({
   const [leakResult, setLeakResult] = useState<{ ok: boolean; text: string } | null>(null);
   const logsScrollRef = useRef<HTMLDivElement | null>(null);
   const [leakClosing, setLeakClosing] = useState(false);
+  const leakTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (leakTimerRef.current) window.clearTimeout(leakTimerRef.current);
+    };
+  }, []);
 
   // Global hotkey recorder listener
   useEffect(() => {
@@ -204,6 +211,10 @@ export function Settings({
   };
 
   const handleLeakTest = async () => {
+    if (leakTimerRef.current) {
+      window.clearTimeout(leakTimerRef.current);
+      leakTimerRef.current = null;
+    }
     setCheckingLeak(true);
     setLeakClosing(false);
     setLeakResult(null);
@@ -226,7 +237,9 @@ export function Settings({
 
   const dismissLeakResult = () => {
     setLeakClosing(true);
-    window.setTimeout(() => {
+    if (leakTimerRef.current) window.clearTimeout(leakTimerRef.current);
+    leakTimerRef.current = window.setTimeout(() => {
+      leakTimerRef.current = null;
       setLeakResult(null);
       setLeakClosing(false);
     }, 150);
@@ -275,19 +288,19 @@ export function Settings({
             </span>
             <div className="glass-card rounded-[32px] divide-y divide-[var(--border-glass)]">
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">Локальный порт</span>
+                <span className="text-[14px] font-semibold min-w-0 truncate">Локальный порт</span>
                 <input
                   type="text"
                   inputMode="numeric"
                   value={portDraft}
                   onChange={(e) => handlePortChange(e.target.value)}
                   onBlur={handlePortBlur}
-                  className="shlak-input w-24 h-[36px] text-center rounded-full px-3 text-[13px] font-num font-bold"
+                  className="shlak-input w-24 shrink-0 h-[36px] text-center rounded-full px-3 text-[13px] font-num font-bold"
                 />
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">DNS-сервер</span>
+                <span className="text-[14px] font-semibold min-w-0 truncate">DNS-сервер</span>
                 <GlassDropdown
                   value={settings.dnsServer}
                   options={DNS_OPTIONS}
@@ -296,7 +309,7 @@ export function Settings({
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">Локальная сеть напрямую</span>
+                <span className="text-[14px] font-semibold min-w-0">Локальная сеть напрямую</span>
                 <ToggleSwitch
                   checked={settings.lanBypass}
                   onChange={(lanBypass) => onUpdateSettings({ lanBypass })}
@@ -304,7 +317,7 @@ export function Settings({
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <div className="text-[14px] font-semibold">Блокировать QUIC (UDP 443)</div>
                   <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Убирает зависания TCP-прокси без UDP
@@ -331,24 +344,24 @@ export function Settings({
               <button
                 type="button"
                 onClick={() => void handleOpenLogs()}
-                className="pill-control h-[42px] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold cursor-pointer whitespace-nowrap"
+                className="pill-control h-[42px] px-3 flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer min-w-0"
               >
                 <LogsIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                Логи ядра
+                <span className="truncate">Логи ядра</span>
               </button>
 
               <button
                 type="button"
                 disabled={checkingLeak}
                 onClick={() => void handleLeakTest()}
-                className="pill-control h-[42px] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold cursor-pointer whitespace-nowrap"
+                className="pill-control h-[42px] px-3 flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer min-w-0"
               >
                 {checkingLeak ? (
                   <SpinnerIcon className="w-4 h-4 animate-orbit text-[var(--accent)] shrink-0" />
                 ) : (
                   <RadarIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
                 )}
-                Тест утечек
+                <span className="truncate">Тест утечек</span>
               </button>
             </div>
 
@@ -400,13 +413,13 @@ export function Settings({
             {updateProgress && (
               <div className="glass-card rounded-[28px] p-4 space-y-2.5 animate-card-enter">
                 <div className="flex items-center justify-between gap-2 text-[13px]">
-                  <span className="font-bold text-[var(--text-primary)]">
+                  <span className="font-bold text-[var(--text-primary)] min-w-0 truncate">
                     {updateProgress.version
                       ? `Обновление v${updateProgress.version}`
                       : "Обновление Sweek"}
                   </span>
                   <span
-                    className={`font-num font-bold ${
+                    className={`font-num font-bold shrink-0 ${
                       updateProgress.stage === "error"
                         ? "text-[var(--danger)]"
                         : updateProgress.percent >= 100
@@ -422,14 +435,16 @@ export function Settings({
                   className="h-2 w-full rounded-full overflow-hidden"
                 >
                   <div
-                    className={`h-full rounded-full transition-all duration-200 ${
+                    className={`h-full w-full origin-left rounded-full transition-transform duration-200 ${
                       updateProgress.stage === "error"
                         ? "bg-[var(--danger)]"
                         : updateProgress.percent >= 100
                           ? "bg-[var(--success)]"
                           : "bg-[var(--accent)]"
                     }`}
-                    style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }}
+                    style={{
+                      transform: `scaleX(${Math.max(0.04, Math.min(1, updateProgress.percent / 100))})`,
+                    }}
                   />
                 </div>
                 <div className="text-[12px] text-[var(--text-secondary)] leading-snug">
@@ -465,7 +480,7 @@ export function Settings({
             </span>
             <div className="glass-card rounded-[32px] divide-y divide-[var(--border-glass)]">
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">Тема оформления</span>
+                <span className="text-[14px] font-semibold min-w-0 truncate">Тема оформления</span>
                 <GlassDropdown
                   value={settings.theme}
                   options={THEME_OPTIONS}
@@ -475,8 +490,8 @@ export function Settings({
 
               {/* Global Hotkey Recorder */}
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold whitespace-nowrap">Горячая клавиша</span>
-                <div className="flex items-center gap-1.5">
+                <span className="text-[14px] font-semibold min-w-0 truncate">Горячая клавиша</span>
+                <div className="flex items-center gap-1.5 shrink-0 min-w-0">
                   <button
                     type="button"
                     onClick={() => setRecordingHotkey((v) => !v)}
@@ -489,7 +504,7 @@ export function Settings({
                           }
                         : undefined
                     }
-                    className={`h-[34px] px-3.5 rounded-full text-[12.5px] font-num font-bold cursor-pointer whitespace-nowrap ${
+                    className={`h-[34px] px-3.5 max-w-[165px] truncate rounded-full text-[12.5px] font-num font-bold cursor-pointer whitespace-nowrap ${
                       recordingHotkey ? "btn-tactile animate-pulse" : "pill-control"
                     }`}
                     title="Нажмите и введите комбинацию клавиш (например Ctrl+Shift+V)"
@@ -514,13 +529,13 @@ export function Settings({
 
               {/* HUD Notification Row with Morphing Origin Button */}
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">Уведомления VPN</span>
-                <div className="flex items-center gap-2">
+                <span className="text-[14px] font-semibold min-w-0 truncate">Уведомления VPN</span>
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     ref={hudBtnRef}
                     type="button"
                     onClick={handleOpenHudModal}
-                    className="pill-control h-[34px] px-3.5 text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="pill-control h-[34px] px-3.5 text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     title="Настроить позицию, длительность и протестировать уведомление"
                   >
                     <span className="text-[var(--accent)] text-[14px] leading-none">
@@ -536,7 +551,7 @@ export function Settings({
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <div className="text-[14px] font-semibold">Сворачивать в трей</div>
                   <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Экономит RAM в фоне
@@ -549,7 +564,7 @@ export function Settings({
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[14px] font-semibold">Автозапуск с системой</span>
+                <span className="text-[14px] font-semibold min-w-0">Автозапуск с системой</span>
                 <ToggleSwitch
                   checked={settings.autostart}
                   onChange={(autostart) => onUpdateSettings({ autostart })}
@@ -557,7 +572,7 @@ export function Settings({
               </div>
 
               <div className="px-5 py-3.5 flex items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <div className="text-[14px] font-semibold">Всегда от администратора</div>
                   <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Запоминает права в системе для TUN (Windows)

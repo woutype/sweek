@@ -83,6 +83,7 @@ export function Proxies({
     closeContextMenu();
     setDeletingIds((prev) => ({ ...prev, [id]: true }));
     const t = window.setTimeout(() => {
+      deleteTimersRef.current = deleteTimersRef.current.filter((tid) => tid !== t);
       onDeleteProxy(id);
       setDeletingIds((prev) => {
         const copy = { ...prev };
@@ -148,7 +149,7 @@ export function Proxies({
               backgroundColor: "var(--bg-control)",
               borderTop: "2px solid var(--border-top-strong)",
             }}
-            className="w-16 h-16 rounded-[24px] flex items-center justify-center text-[var(--accent)] mb-1 transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-translate-y-1 group-hover:-rotate-6 group-hover:bg-[var(--accent)] group-hover:text-white"
+            className="w-16 h-16 rounded-[24px] flex items-center justify-center text-[var(--accent)] mb-1 transition-[transform,background-color,color] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-translate-y-1 group-hover:-rotate-6 group-hover:bg-[var(--accent)] group-hover:text-white"
           >
             <PlusIcon className="w-7 h-7" />
           </div>
@@ -180,12 +181,15 @@ export function Proxies({
                         backgroundColor: "var(--accent-soft)",
                         boxShadow: "inset 0 0 0 1.5px var(--border-accent)",
                         borderTop: "2px solid var(--border-accent)",
+                        borderBottom: "2px solid transparent",
                       }
                     : {}),
                 }}
                 className={`${
                   isDeleting ? "animate-card-exit" : "animate-card-enter"
-                } relative rounded-[28px] px-4 py-3.5 transition-all cursor-pointer ${
+                } relative rounded-[28px] px-4 py-3.5 transition-[background-color,border-color,transform,opacity,box-shadow] duration-200 cursor-pointer ${
+                  menuOpenId === proxy.id ? "z-30" : ""
+                } ${
                   isActive ? "" : "glass-card glass-card-interactive"
                 }`}
               >
@@ -193,7 +197,7 @@ export function Proxies({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all duration-200 ${
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 transition-[transform,background-color,box-shadow] duration-200 ${
                         isActive
                           ? "bg-[var(--accent)] scale-110 shadow-[0_0_10px_rgba(139,92,246,0.85)]"
                           : "bg-[var(--text-secondary)]/45"
@@ -269,7 +273,7 @@ export function Proxies({
                     {proxy.country && (
                       <span
                         style={{ backgroundColor: "var(--bg-control)" }}
-                        className="text-[10.5px] px-2 py-0.5 rounded-full text-[var(--text-secondary)] shrink-0 animate-chip-pop"
+                        className="text-[10.5px] px-2 py-0.5 rounded-full text-[var(--text-secondary)] shrink-0 max-w-[100px] truncate animate-chip-pop"
                       >
                         {proxy.country}
                       </span>
@@ -285,7 +289,7 @@ export function Proxies({
                       }}
                       aria-label="Действия"
                       title="Действия"
-                      className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control-active)] active:scale-90 transition-all cursor-pointer"
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control-active)] active:scale-90 transition-[background-color,color,transform] cursor-pointer"
                     >
                       <MoreIcon className="w-4 h-4" />
                     </button>
@@ -305,7 +309,7 @@ export function Proxies({
                             setModalSession((n) => n + 1);
                             setModalOpen(true);
                           }}
-                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold hover:bg-[var(--bg-control-active)] active:scale-[0.97] transition-all cursor-pointer"
+                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold hover:bg-[var(--bg-control-active)] active:scale-[0.97] transition-[background-color,transform] cursor-pointer"
                         >
                           <EditIcon className="w-4 h-4 text-[var(--accent)]" />
                           Изменить
@@ -313,7 +317,7 @@ export function Proxies({
                         <button
                           type="button"
                           onClick={() => handleAnimatedDelete(proxy.id)}
-                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] active:scale-[0.97] transition-all cursor-pointer"
+                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] active:scale-[0.97] transition-[background-color,transform] cursor-pointer"
                         >
                           <TrashIcon className="w-4 h-4" />
                           Удалить

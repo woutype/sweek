@@ -65,6 +65,7 @@ struct RunningCore {
     child: Child,
     system_proxy_enabled: bool,
     clash_api_port: u16,
+    clash_secret: String,
     started_at_ms: u64,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -76,8 +77,101 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn generate_clash_secret() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let fallback = nanos ^ (pid << 64) ^ 0x517cc1b727220a95;
+        bytes = fallback.to_le_bytes();
+    }
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn strip_host_brackets(host: &str) -> &str {
+    host.trim().trim_start_matches('[').trim_end_matches(']')
+}
+
+pub fn validate_proxy_item(proxy: &ProxyItem) -> Result<(), String> {
+    let host = strip_host_brackets(&proxy.host);
+    if host.is_empty()
+        || host.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '@' | '/' | '?' | '#')
+        })
+    {
+        return Err("Некорректный адрес сервера (host) прокси".to_string());
+    }
+    if proxy.port == 0 {
+        return Err("Порт прокси должен быть в диапазоне 1–65535".to_string());
+    }
+
+    let proto = proxy.protocol.trim().to_lowercase();
+    match proto.as_str() {
+        "vless" | "vmess" => {
+            if proxy.uuid.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return Err(format!(
+                    "Для протокола {} необходимо указать UUID",
+                    proto.to_uppercase()
+                ));
+            }
+        }
+        "trojan" | "shadowsocks" => {
+            if proxy.password.as_deref().unwrap_or("").is_empty() {
+                return Err(format!(
+                    "Для протокола {} необходимо указать пароль",
+                    proto.to_uppercase()
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    if proxy
+        .security
+        .as_deref()
+        .map(|s| s.trim().eq_ignore_ascii_case("reality"))
+        .unwrap_or(false)
+        && proxy
+            .public_key
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err("Для Reality необходимо указать Public Key (pbk)".to_string());
+    }
+
+    Ok(())
+}
+
+pub fn validate_core_inputs(proxy: &ProxyItem, settings: &AppSettings) -> Result<(), String> {
+    validate_proxy_item(proxy)?;
+    if settings.local_port < 1024 {
+        return Err(
+            "Локальный порт должен быть не ниже 1024 (например, 10811)".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn cleanup_runtime_files() {
+    if let Ok(cfg_path) = runtime_config_path() {
+        let _ = fs::remove_file(cfg_path);
+    }
+    if let Ok(pid_path) = runtime_pid_path() {
+        let _ = fs::remove_file(pid_path);
+    }
+}
+
 fn stop_running_core(to_stop: Option<RunningCore>) -> bool {
-    if let Some(mut running) = to_stop {
+    let stopped = if let Some(mut running) = to_stop {
         running
             .stop_flag
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -91,39 +185,62 @@ fn stop_running_core(to_stop: Option<RunningCore>) -> bool {
         // Defensive cleanup in case System Proxy was left enabled
         sysproxy::disable_system_proxy();
         false
-    }
+    };
+    cleanup_runtime_files();
+    stopped
 }
 
 pub struct CoreManager {
     inner: Mutex<Option<RunningCore>>,
+    lifecycle_lock: tokio::sync::Mutex<()>,
 }
 
 impl CoreManager {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(None),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    pub fn clash_port(&self) -> Option<u16> {
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(core) = guard.as_mut() {
-                if let Ok(None) = core.child.try_wait() {
-                    return Some(core.clash_api_port);
-                }
+    fn handle_dead_child(dead: RunningCore) {
+        dead.stop_flag
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        cleanup_runtime_files();
+        if dead.system_proxy_enabled {
+            std::thread::spawn(|| {
+                sysproxy::disable_system_proxy();
+            });
+        }
+    }
+
+    pub fn clash_auth(&self) -> Option<(u16, String)> {
+        let dead = {
+            let mut guard = self.inner.lock().ok()?;
+            let core = guard.as_mut()?;
+            match core.child.try_wait() {
+                Ok(None) => return Some((core.clash_api_port, core.clash_secret.clone())),
+                _ => guard.take(),
             }
+        };
+        if let Some(d) = dead {
+            Self::handle_dead_child(d);
         }
         None
     }
 
     /// Returns `Some(started_at_ms)` if sing-box is currently running.
     pub fn status(&self) -> Option<u64> {
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(core) = guard.as_mut() {
-                if let Ok(None) = core.child.try_wait() {
-                    return Some(core.started_at_ms);
-                }
+        let dead = {
+            let mut guard = self.inner.lock().ok()?;
+            let core = guard.as_mut()?;
+            match core.child.try_wait() {
+                Ok(None) => return Some(core.started_at_ms),
+                _ => guard.take(),
             }
+        };
+        if let Some(d) = dead {
+            Self::handle_dead_child(d);
         }
         None
     }
@@ -138,8 +255,7 @@ impl CoreManager {
         }
     }
 
-    /// Asynchronously stops sing-box and resets OS System Proxy without blocking UI/async threads.
-    pub async fn stop_async(&self, logs: Option<&LogState>) {
+    async fn stop_async_unlocked(&self, logs: Option<&LogState>) {
         let to_stop = self.inner.lock().ok().and_then(|mut g| g.take());
         let stopped = tokio::task::spawn_blocking(move || stop_running_core(to_stop))
             .await
@@ -151,7 +267,13 @@ impl CoreManager {
         }
     }
 
-    /// Starts sing-box with the selected SOCKS5 proxy and settings.
+    /// Asynchronously stops sing-box and resets OS System Proxy without blocking UI/async threads.
+    pub async fn stop_async(&self, logs: Option<&LogState>) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.stop_async_unlocked(logs).await;
+    }
+
+    /// Starts sing-box with the selected proxy and settings.
     pub async fn start(
         &self,
         app: &AppHandle,
@@ -159,8 +281,12 @@ impl CoreManager {
         settings: &AppSettings,
         logs: &LogState,
     ) -> Result<(), String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+
+        validate_core_inputs(proxy, settings)?;
+
         // Ensure any previous session is stopped first without blocking tokio worker
-        self.stop_async(None).await;
+        self.stop_async_unlocked(None).await;
 
         #[cfg(target_os = "windows")]
         if settings.capture_mode == "tun" && !crate::elevation::is_elevated() {
@@ -198,13 +324,15 @@ impl CoreManager {
         };
 
         let clash_api_port = pick_free_port().unwrap_or(19091);
+        let clash_secret = generate_clash_secret();
         let config_path = runtime_config_path()?;
+        let pid_path = runtime_pid_path()?;
 
-        #[cfg(target_os = "windows")]
         {
             let bin_for_cleanup = exec_bin.clone();
+            let pid_for_cleanup = pid_path.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                cleanup_orphaned_singbox_windows(&bin_for_cleanup);
+                cleanup_orphaned_singbox(&bin_for_cleanup, &pid_for_cleanup);
             })
             .await;
         }
@@ -229,18 +357,23 @@ impl CoreManager {
                 None
             };
 
-            let config_json =
-                build_singbox_config_with_iface(proxy, settings, clash_api_port, iface_override);
+            let config_json = build_singbox_config_with_iface_and_secret(
+                proxy,
+                settings,
+                clash_api_port,
+                &clash_secret,
+                iface_override,
+            );
             let serialized = serde_json::to_string_pretty(&config_json)
                 .map_err(|e| format!("Ошибка генерации конфига: {e}"))?;
-            fs::write(&config_path, serialized)
+            storage::write_private_file(&config_path, serialized.as_bytes())
                 .map_err(|e| format!("Не удалось записать конфиг sing-box: {e}"))?;
 
             if attempt == 0 {
                 logs.push(format!(
                     "[Core] Запуск sing-box ({}) -> {}:{} (режим: {}/{})",
                     exec_bin.display(),
-                    proxy.host,
+                    strip_host_brackets(&proxy.host),
                     proxy.port,
                     settings.capture_mode,
                     settings.routing_mode
@@ -258,16 +391,28 @@ impl CoreManager {
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
 
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("Не удалось запустить sing-box: {e}"))?;
+            let mut child = cmd.spawn().map_err(|e| {
+                cleanup_runtime_files();
+                format!("Не удалось запустить sing-box: {e}")
+            })?;
+
+            let _ = storage::write_private_file(&pid_path, child.id().to_string().as_bytes());
+
+            let recent_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
             // Forward stderr & stdout lines into Sweek's kernel log buffer
             if let Some(stderr) = child.stderr.take() {
                 let app_clone = app.clone();
+                let stderr_buf = recent_stderr.clone();
                 std::thread::spawn(move || {
                     let reader = BufReader::new(stderr);
                     for line in reader.lines().map_while(Result::ok) {
+                        if let Ok(mut buf) = stderr_buf.lock() {
+                            if buf.len() >= 15 {
+                                buf.remove(0);
+                            }
+                            buf.push(line.clone());
+                        }
                         if let Some(ls) = app_clone.try_state::<LogState>() {
                             ls.push(format!("[sing-box] {line}"));
                         }
@@ -315,6 +460,11 @@ impl CoreManager {
             }
 
             if let Some(status) = exited_status {
+                let stderr_tail = recent_stderr
+                    .lock()
+                    .ok()
+                    .and_then(|b| b.last().cloned())
+                    .filter(|s| !s.trim().is_empty());
                 let hint = if settings.capture_mode == "tun" {
                     #[cfg(target_os = "windows")]
                     {
@@ -331,14 +481,21 @@ impl CoreManager {
                 } else {
                     "Проверьте свободен ли локальный порт в Настройках и откройте Логи ядра."
                 };
-                last_exit_err = Some(format!("sing-box завершился с кодом {status}. {hint}"));
+                let detail = stderr_tail
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default();
+                last_exit_err = Some(format!("sing-box завершился с кодом {status}{detail}. {hint}"));
                 if attempt + 1 < max_attempts {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
             } else {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })
+                .await;
+                cleanup_runtime_files();
                 return Err(format!(
                     "Локальный порт {} не ответил вовремя. Проверьте Логи ядра.",
                     settings.local_port
@@ -349,6 +506,7 @@ impl CoreManager {
         let child = match child_opt {
             Some(c) => c,
             None => {
+                cleanup_runtime_files();
                 return Err(last_exit_err
                     .unwrap_or_else(|| "Не удалось запустить ядро sing-box.".to_string()));
             }
@@ -379,12 +537,14 @@ impl CoreManager {
 
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_flag_clone = stop_flag.clone();
+        let secret_clone = clash_secret.clone();
 
         if let Ok(mut guard) = self.inner.lock() {
             *guard = Some(RunningCore {
                 child,
                 system_proxy_enabled: sys_proxy_on,
                 clash_api_port,
+                clash_secret,
                 started_at_ms: now_unix_ms(),
                 stop_flag,
             });
@@ -393,20 +553,20 @@ impl CoreManager {
         // Spawn live Clash API traffic reader (`GET /traffic` streams JSON lines every 1s)
         let app_handle = app.clone();
         tokio::spawn(async move {
-            stream_clash_traffic(app_handle, clash_api_port, stop_flag_clone).await;
+            stream_clash_traffic(app_handle, clash_api_port, secret_clone, stop_flag_clone).await;
         });
 
         Ok(())
     }
 }
 
-pub async fn fetch_connections(clash_port: u16) -> Vec<ConnectionEntry> {
+pub async fn fetch_connections(clash_port: u16, clash_secret: &str) -> Vec<ConnectionEntry> {
     let url = format!("http://127.0.0.1:{clash_port}/connections");
     let Some(client) = clash_http_client() else {
         return Vec::new();
     };
 
-    let Ok(resp) = client.get(&url).send().await else {
+    let Ok(resp) = client.get(&url).bearer_auth(clash_secret).send().await else {
         return Vec::new();
     };
     let Ok(json) = resp.json::<Value>().await else {
@@ -484,16 +644,17 @@ pub async fn fetch_connections(clash_port: u16) -> Vec<ConnectionEntry> {
         .collect()
 }
 
-pub async fn close_all_connections(clash_port: u16) {
+pub async fn close_all_connections(clash_port: u16, clash_secret: &str) {
     let url = format!("http://127.0.0.1:{clash_port}/connections");
     if let Some(client) = clash_http_client() {
-        let _ = client.delete(&url).send().await;
+        let _ = client.delete(&url).bearer_auth(clash_secret).send().await;
     }
 }
 
 async fn stream_clash_traffic(
     app: AppHandle,
     clash_port: u16,
+    clash_secret: String,
     stop_flag: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let url = format!("http://127.0.0.1:{clash_port}/traffic");
@@ -507,9 +668,11 @@ async fn stream_clash_traffic(
             if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
-            if let Ok(r) = client.get(&url).send().await {
-                resp_opt = Some(r);
-                break;
+            if let Ok(r) = client.get(&url).bearer_auth(&clash_secret).send().await {
+                if r.status().is_success() {
+                    resp_opt = Some(r);
+                    break;
+                }
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
@@ -583,14 +746,23 @@ pub fn pick_free_port() -> Option<u16> {
         .map(|a| a.port())
 }
 
-fn runtime_config_path() -> Result<PathBuf, String> {
+fn runtime_dir() -> Result<PathBuf, String> {
     let data_file = storage::data_file_path();
     let dir = data_file
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать рабочую папку: {e}"))?;
-    Ok(dir.join("runtime-singbox.json"))
+    storage::set_private_dir_perms(&dir);
+    Ok(dir)
+}
+
+fn runtime_config_path() -> Result<PathBuf, String> {
+    Ok(runtime_dir()?.join("runtime-singbox.json"))
+}
+
+fn runtime_pid_path() -> Result<PathBuf, String> {
+    Ok(runtime_dir()?.join("runtime-singbox.pid"))
 }
 
 /// Resolves bundled sing-box binary across dev, portable, AppImage, deb, macOS, and Windows builds.
@@ -601,6 +773,7 @@ pub fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
     let names = [
         "sing-box.exe",
         "sing-box-x86_64-pc-windows-msvc.exe",
+        "sing-box-aarch64-pc-windows-msvc.exe",
         "sing-box-x86_64-pc-windows-gnu.exe",
     ];
     #[cfg(target_os = "macos")]
@@ -610,7 +783,11 @@ pub fn resolve_singbox_binary(app: &AppHandle) -> Result<PathBuf, String> {
         "sing-box-x86_64-apple-darwin",
     ];
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let names = ["sing-box", "sing-box-x86_64-unknown-linux-gnu"];
+    let names = [
+        "sing-box",
+        "sing-box-x86_64-unknown-linux-gnu",
+        "sing-box-aarch64-unknown-linux-gnu",
+    ];
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -688,7 +865,7 @@ fn prepare_tun_binary_buffered(base_bin: &Path, logs: &mut Vec<String>) -> Resul
             }
         }
 
-        let polkit_marker = bin_dir.join(".tun_polkit_v1");
+        let polkit_marker = bin_dir.join(".tun_polkit_v2");
         let needs_polkit = Path::new("/etc/polkit-1").exists() && !polkit_marker.exists();
 
         if has_linux_net_admin_cap(&local_bin) && !needs_polkit {
@@ -708,26 +885,62 @@ fn prepare_tun_binary_buffered(base_bin: &Path, logs: &mut Vec<String>) -> Resul
             "setcap"
         };
 
-        let setup_script = r#"
+        let current_user = current_linux_username();
+        let setup_script = if let Some(ref user) = current_user {
+            let _ = user;
+            r#"
 "$1" cap_net_admin,cap_net_raw,cap_net_bind_service=+ep "$2" || exit 1
 if [ -d /etc/polkit-1/rules.d ]; then
-  cat <<'EOF' > /etc/polkit-1/rules.d/50-sweek-tun.rules
-/* Allow active local sessions to configure TUN DNS and default route for Sweek */
+  cat <<EOF > /etc/polkit-1/rules.d/50-sweek-tun.rules
+/* Allow active local user session to configure TUN DNS links for Sweek */
 polkit.addRule(function(action, subject) {
-    if ((action.id.indexOf("org.freedesktop.resolve1.") === 0 ||
-         action.id.indexOf("org.freedesktop.network1.") === 0) &&
-        subject.local && subject.active) {
+    if (subject.local && subject.active &&
+        subject.user === "$3" &&
+        (action.id === "org.freedesktop.resolve1.set-dns-servers" ||
+         action.id === "org.freedesktop.resolve1.set-domains" ||
+         action.id === "org.freedesktop.resolve1.set-default-route" ||
+         action.id === "org.freedesktop.resolve1.set-dns-over-tls" ||
+         action.id === "org.freedesktop.resolve1.set-dnssec" ||
+         action.id === "org.freedesktop.resolve1.revert-link")) {
         return polkit.Result.YES;
     }
 });
 EOF
   chmod 644 /etc/polkit-1/rules.d/50-sweek-tun.rules
 fi
-"#;
+"#
+        } else {
+            r#"
+"$1" cap_net_admin,cap_net_raw,cap_net_bind_service=+ep "$2" || exit 1
+if [ -d /etc/polkit-1/rules.d ]; then
+  cat <<'EOF' > /etc/polkit-1/rules.d/50-sweek-tun.rules
+/* Allow active local session to configure TUN DNS links for Sweek */
+polkit.addRule(function(action, subject) {
+    if (subject.local && subject.active &&
+        (action.id === "org.freedesktop.resolve1.set-dns-servers" ||
+         action.id === "org.freedesktop.resolve1.set-domains" ||
+         action.id === "org.freedesktop.resolve1.set-default-route" ||
+         action.id === "org.freedesktop.resolve1.set-dns-over-tls" ||
+         action.id === "org.freedesktop.resolve1.set-dnssec" ||
+         action.id === "org.freedesktop.resolve1.revert-link")) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+  chmod 644 /etc/polkit-1/rules.d/50-sweek-tun.rules
+fi
+"#
+        };
 
-        let status = Command::new("pkexec")
+        let mut pkexec_cmd = Command::new("pkexec");
+        pkexec_cmd
             .args(["sh", "-c", setup_script, "sweek-tun-setup", setcap_bin])
-            .arg(&local_bin)
+            .arg(&local_bin);
+        if let Some(ref user) = current_user {
+            pkexec_cmd.arg(user);
+        }
+
+        let status = pkexec_cmd
             .status()
             .map_err(|e| {
                 format!("Не удалось вызвать pkexec для настройки TUN ({e}). Переключитесь на System Proxy.")
@@ -740,7 +953,7 @@ fi
             );
         }
 
-        let _ = fs::write(&polkit_marker, b"1");
+        let _ = storage::write_private_file(&polkit_marker, b"1");
         logs.push("[TUN] Права CAP_NET_ADMIN и правило Polkit успешно настроены".to_string());
         Ok(local_bin)
     }
@@ -750,6 +963,30 @@ fi
         let _ = logs;
         Ok(base_bin.to_path_buf())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn current_linux_username() -> Option<String> {
+    if let Ok(user) = std::env::var("USER") {
+        let u = user.trim();
+        if !u.is_empty()
+            && u.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        {
+            return Some(u.to_string());
+        }
+    }
+    Command::new("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|u| {
+            !u.is_empty()
+                && u.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -877,7 +1114,77 @@ fn normalize_rule_domain(item: &str) -> Option<String> {
     Some(cleaned.to_string())
 }
 
-/// Builds a clean, validated sing-box v1.14 JSON configuration.
+fn cleanup_orphaned_singbox(exec_bin: &Path, pid_path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        cleanup_orphaned_singbox_windows(exec_bin);
+        let _ = fs::remove_file(pid_path);
+    }
+
+    #[cfg(unix)]
+    {
+        let _ = exec_bin;
+        let Ok(raw) = fs::read_to_string(pid_path) else {
+            return;
+        };
+        let Ok(pid) = raw.trim().parse::<u32>() else {
+            let _ = fs::remove_file(pid_path);
+            return;
+        };
+        if pid == 0 || pid == std::process::id() {
+            let _ = fs::remove_file(pid_path);
+            return;
+        }
+
+        if is_pid_singbox(pid) {
+            let pid_str = pid.to_string();
+            let _ = Command::new("kill").args(["-TERM", &pid_str]).output();
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(50));
+                if !is_pid_singbox(pid) {
+                    break;
+                }
+            }
+            if is_pid_singbox(pid) {
+                let _ = Command::new("kill").args(["-KILL", &pid_str]).output();
+            }
+        }
+        let _ = fs::remove_file(pid_path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_pid_singbox(pid: u32) -> bool {
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    if !proc_dir.exists() {
+        return false;
+    }
+    if let Ok(exe) = fs::read_link(proc_dir.join("exe")) {
+        if exe.to_string_lossy().contains("sing-box") {
+            return true;
+        }
+    }
+    if let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) {
+        let text = String::from_utf8_lossy(&cmdline);
+        if text.contains("sing-box") {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn is_pid_singbox(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.contains("sing-box"))
+        .unwrap_or(false)
+}
+
 #[cfg(target_os = "windows")]
 fn cleanup_orphaned_singbox_windows(exec_bin: &Path) {
     let target = exec_bin.display().to_string().replace('\'', "''");
@@ -953,14 +1260,15 @@ fn build_tls_object(proxy: &ProxyItem) -> Option<Value> {
     let mut tls = serde_json::Map::new();
     tls.insert("enabled".to_string(), json!(true));
 
-    let sni = proxy
-        .sni
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(proxy.host.trim());
-    if !sni.is_empty() {
-        tls.insert("server_name".to_string(), json!(sni));
+    let explicit_sni = proxy.sni.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let host_bare = strip_host_brackets(&proxy.host);
+    let sni = match explicit_sni {
+        Some(s) => Some(s),
+        None if !host_bare.is_empty() && host_bare.parse::<IpAddr>().is_err() => Some(host_bare),
+        None => None,
+    };
+    if let Some(sni_val) = sni {
+        tls.insert("server_name".to_string(), json!(sni_val));
     }
 
     if proxy.insecure == Some(true) {
@@ -1059,9 +1367,10 @@ fn build_transport_object(proxy: &ProxyItem) -> Option<Value> {
 /// Builds a sing-box outbound JSON object for any supported protocol.
 pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
     let proto = proxy.protocol.trim().to_lowercase();
+    let host_bare = strip_host_brackets(&proxy.host);
     let mut obj = serde_json::Map::new();
     obj.insert("tag".to_string(), json!("proxy"));
-    obj.insert("server".to_string(), json!(proxy.host.trim()));
+    obj.insert("server".to_string(), json!(host_bare));
     obj.insert("server_port".to_string(), json!(proxy.port));
 
     match proto.as_str() {
@@ -1082,8 +1391,14 @@ pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
             if let Some(uuid) = proxy.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 obj.insert("uuid".to_string(), json!(uuid));
             }
-            if let Some(flow) = proxy.flow.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                obj.insert("flow".to_string(), json!(flow));
+            let tr = proxy.transport.as_deref().map(|s| s.trim().to_lowercase());
+            let sec = proxy.security.as_deref().map(|s| s.trim().to_lowercase());
+            let allow_flow = matches!(tr.as_deref(), None | Some("") | Some("tcp"))
+                && matches!(sec.as_deref(), Some("tls") | Some("reality"));
+            if allow_flow {
+                if let Some(flow) = proxy.flow.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    obj.insert("flow".to_string(), json!(flow));
+                }
             }
             if let Some(tls) = build_tls_object(proxy) {
                 obj.insert("tls".to_string(), tls);
@@ -1152,14 +1467,101 @@ pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
     Value::Object(obj)
 }
 
+fn is_usable_upstream_dns(ip: IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => !v4.is_link_local(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+    }
+}
+
+fn parse_resolv_nameservers(path: &Path) -> Vec<IpAddr> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").split(';').next().unwrap_or("").trim();
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(addr_raw) = parts.next() {
+                let addr_no_zone = addr_raw.split('%').next().unwrap_or(addr_raw);
+                if let Ok(ip) = addr_no_zone.parse::<IpAddr>() {
+                    out.push(ip);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_resolv_has_loopback() -> bool {
+    parse_resolv_nameservers(Path::new("/etc/resolv.conf"))
+        .into_iter()
+        .any(|ip| ip.is_loopback())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_linux_upstream_dns() -> String {
+    let candidates = [
+        Path::new("/run/systemd/resolve/resolv.conf"),
+        Path::new("/etc/resolv.conf"),
+    ];
+    let mut first_v6: Option<IpAddr> = None;
+    for path in candidates {
+        for ip in parse_resolv_nameservers(path) {
+            if is_usable_upstream_dns(ip) {
+                if ip.is_ipv4() {
+                    return ip.to_string();
+                }
+                if first_v6.is_none() {
+                    first_v6 = Some(ip);
+                }
+            }
+        }
+    }
+    if let Some(v6) = first_v6 {
+        return v6.to_string();
+    }
+    "1.1.1.1".to_string()
+}
+
+#[allow(dead_code)]
 pub fn build_singbox_config_with_iface(
     proxy: &ProxyItem,
     settings: &AppSettings,
     clash_api_port: u16,
     tun_iface_override: Option<&str>,
 ) -> Value {
+    build_singbox_config_with_iface_and_secret(
+        proxy,
+        settings,
+        clash_api_port,
+        "sweek-local-test",
+        tun_iface_override,
+    )
+}
+
+pub fn build_singbox_config_with_iface_and_secret(
+    proxy: &ProxyItem,
+    settings: &AppSettings,
+    clash_api_port: u16,
+    clash_secret: &str,
+    tun_iface_override: Option<&str>,
+) -> Value {
     // 1. DNS servers
     let mut dns_servers: Vec<Value> = Vec::new();
+    let linux_avoid_local_dns =
+        cfg!(target_os = "linux") && (settings.capture_mode == "tun" || linux_resolv_has_loopback());
+    let linux_upstream = if linux_avoid_local_dns {
+        Some(resolve_linux_upstream_dns())
+    } else {
+        None
+    };
+
     match settings.dns_server.as_str() {
         "google" => {
             dns_servers.push(json!({
@@ -1170,10 +1572,19 @@ pub fn build_singbox_config_with_iface(
             }));
         }
         "system" => {
-            dns_servers.push(json!({
-                "type": "local",
-                "tag": "dns-remote"
-            }));
+            if let Some(ref upstream) = linux_upstream {
+                dns_servers.push(json!({
+                    "type": "udp",
+                    "tag": "dns-remote",
+                    "server": upstream,
+                    "detour": "direct"
+                }));
+            } else {
+                dns_servers.push(json!({
+                    "type": "local",
+                    "tag": "dns-remote"
+                }));
+            }
         }
         _ => {
             dns_servers.push(json!({
@@ -1184,10 +1595,19 @@ pub fn build_singbox_config_with_iface(
             }));
         }
     }
-    dns_servers.push(json!({
-        "type": "local",
-        "tag": "dns-direct"
-    }));
+    if let Some(ref upstream) = linux_upstream {
+        dns_servers.push(json!({
+            "type": "udp",
+            "tag": "dns-direct",
+            "server": upstream,
+            "detour": "direct"
+        }));
+    } else {
+        dns_servers.push(json!({
+            "type": "local",
+            "tag": "dns-direct"
+        }));
+    }
 
     // 2. Inbounds
     let mut inbounds: Vec<Value> = vec![json!({
@@ -1210,7 +1630,7 @@ pub fn build_singbox_config_with_iface(
             "type": "tun",
             "tag": "tun-in",
             "interface_name": iface,
-            "address": ["172.19.0.1/30"],
+            "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
             "mtu": 9000,
             "auto_route": true,
             "strict_route": true,
@@ -1240,6 +1660,11 @@ pub fn build_singbox_config_with_iface(
             "action": "reject"
         }));
     }
+    // Always keep loopback traffic direct, even in global mode with lan_bypass disabled.
+    route_rules.push(json!({
+        "ip_cidr": ["127.0.0.0/8", "::1/128"],
+        "outbound": "direct"
+    }));
     let mut dns_rules: Vec<Value> = Vec::new();
 
     if settings.lan_bypass {
@@ -1250,7 +1675,7 @@ pub fn build_singbox_config_with_iface(
     }
 
     // Never route traffic destined for the active proxy server itself back through the proxy
-    let proxy_host = proxy.host.trim();
+    let proxy_host = strip_host_brackets(&proxy.host);
     if let Ok(ip) = proxy_host.parse::<std::net::IpAddr>() {
         let cidr = match ip {
             std::net::IpAddr::V4(v4) => format!("{v4}/32"),
@@ -1272,27 +1697,7 @@ pub fn build_singbox_config_with_iface(
     }
 
     if settings.routing_mode == "rule" {
-        // Built-in offline Ad & Tracker blocker
-        if settings.block_ads {
-            let ad_list: Vec<&str> = AD_TRACKER_DOMAINS.to_vec();
-            dns_rules.push(json!({ "domain_suffix": ad_list.clone(), "action": "reject" }));
-            route_rules.push(json!({ "domain_suffix": ad_list, "action": "reject" }));
-        }
-
-        // Blacklist -> action: reject
-        let bl = classify_rule_list(&settings.blacklist);
-        if !bl.domains.is_empty() {
-            route_rules.push(json!({ "domain": bl.domains, "action": "reject" }));
-        }
-        if !bl.domain_suffixes.is_empty() {
-            dns_rules.push(json!({ "domain_suffix": bl.domain_suffixes.clone(), "action": "reject" }));
-            route_rules.push(json!({ "domain_suffix": bl.domain_suffixes, "action": "reject" }));
-        }
-        if !bl.ip_cidrs.is_empty() {
-            route_rules.push(json!({ "ip_cidr": bl.ip_cidrs, "action": "reject" }));
-        }
-
-        // Whitelist -> outbound: direct (+ direct local DNS)
+        // Whitelist -> outbound: direct (+ direct DNS) BEFORE block_ads / blacklist
         let wl = classify_rule_list(&settings.whitelist);
         if !wl.domains.is_empty() {
             dns_rules.push(json!({ "domain": wl.domains.clone(), "server": "dns-direct" }));
@@ -1306,7 +1711,7 @@ pub fn build_singbox_config_with_iface(
             route_rules.push(json!({ "ip_cidr": wl.ip_cidrs, "outbound": "direct" }));
         }
 
-        // Process bypass -> outbound: direct (e.g. Discord.exe, discord)
+        // Process bypass -> outbound: direct (+ direct DNS) BEFORE block_ads / blacklist
         let mut process_names: Vec<String> = Vec::new();
         let mut process_paths: Vec<String> = Vec::new();
         for raw in &settings.bypass_apps {
@@ -1321,10 +1726,33 @@ pub fn build_singbox_config_with_iface(
             }
         }
         if !process_names.is_empty() {
+            dns_rules.push(json!({ "process_name": process_names.clone(), "server": "dns-direct" }));
             route_rules.push(json!({ "process_name": process_names, "outbound": "direct" }));
         }
         if !process_paths.is_empty() {
+            dns_rules.push(json!({ "process_path": process_paths.clone(), "server": "dns-direct" }));
             route_rules.push(json!({ "process_path": process_paths, "outbound": "direct" }));
+        }
+
+        // Built-in offline Ad & Tracker blocker
+        if settings.block_ads {
+            let ad_list: Vec<&str> = AD_TRACKER_DOMAINS.to_vec();
+            dns_rules.push(json!({ "domain_suffix": ad_list.clone(), "action": "reject" }));
+            route_rules.push(json!({ "domain_suffix": ad_list, "action": "reject" }));
+        }
+
+        // Blacklist -> action: reject
+        let bl = classify_rule_list(&settings.blacklist);
+        if !bl.domains.is_empty() {
+            dns_rules.push(json!({ "domain": bl.domains.clone(), "action": "reject" }));
+            route_rules.push(json!({ "domain": bl.domains, "action": "reject" }));
+        }
+        if !bl.domain_suffixes.is_empty() {
+            dns_rules.push(json!({ "domain_suffix": bl.domain_suffixes.clone(), "action": "reject" }));
+            route_rules.push(json!({ "domain_suffix": bl.domain_suffixes, "action": "reject" }));
+        }
+        if !bl.ip_cidrs.is_empty() {
+            route_rules.push(json!({ "ip_cidr": bl.ip_cidrs, "action": "reject" }));
         }
     }
 
@@ -1336,20 +1764,193 @@ pub fn build_singbox_config_with_iface(
         "dns": {
             "servers": dns_servers,
             "rules": dns_rules,
+            "strategy": "prefer_ipv4",
             "final": "dns-remote"
         },
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": {
             "auto_detect_interface": true,
+            "find_process": true,
             "default_domain_resolver": "dns-direct",
             "rules": route_rules,
             "final": "proxy"
         },
         "experimental": {
             "clash_api": {
-                "external_controller": format!("127.0.0.1:{clash_api_port}")
+                "external_controller": format!("127.0.0.1:{clash_api_port}"),
+                "secret": clash_secret
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_proxy(proto: &str) -> ProxyItem {
+        ProxyItem {
+            id: "test-1".to_string(),
+            name: "Test".to_string(),
+            protocol: proto.to_string(),
+            host: "example.com".to_string(),
+            port: 443,
+            ..Default::default()
+        }
+    }
+
+    fn check_with_singbox(cfg: &Value) {
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join("sing-box-x86_64-unknown-linux-gnu");
+        if !bin.is_file() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!(
+            "sweek-ut-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let serialized = serde_json::to_string_pretty(cfg).expect("serialize config");
+        fs::write(&tmp, serialized).expect("write temp config");
+        let out = Command::new(&bin)
+            .args(["check", "-c"])
+            .arg(&tmp)
+            .output()
+            .expect("run sing-box check");
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            out.status.success(),
+            "sing-box check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn validates_proxy_and_settings_before_start() {
+        let settings = AppSettings::default();
+        let mut p = base_proxy("socks5");
+        p.host = "bad host/path".to_string();
+        assert!(validate_core_inputs(&p, &settings).is_err());
+
+        p.host = "1.2.3.4".to_string();
+        p.port = 0;
+        assert!(validate_core_inputs(&p, &settings).is_err());
+
+        p.port = 1080;
+        let mut bad_settings = settings.clone();
+        bad_settings.local_port = 80;
+        assert!(validate_core_inputs(&p, &bad_settings).is_err());
+
+        let mut vless = base_proxy("vless");
+        vless.security = Some("reality".to_string());
+        assert!(validate_core_inputs(&vless, &settings).is_err());
+        vless.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        assert!(validate_core_inputs(&vless, &settings).is_err());
+        vless.public_key = Some("pubkey123".to_string());
+        assert!(validate_core_inputs(&vless, &settings).is_ok());
+
+        let mut trojan = base_proxy("trojan");
+        assert!(validate_core_inputs(&trojan, &settings).is_err());
+        trojan.password = Some("secret".to_string());
+        assert!(validate_core_inputs(&trojan, &settings).is_ok());
+    }
+
+    #[test]
+    fn generates_valid_singbox_configs_for_all_protocols_and_modes() {
+        let mut settings = AppSettings::default();
+        settings.capture_mode = "tun".to_string();
+        settings.routing_mode = "rule".to_string();
+        settings.block_ads = true;
+        settings.block_quic = true;
+        settings.lan_bypass = true;
+        settings.whitelist = vec!["localhost".to_string(), "example.org".to_string()];
+        settings.blacklist = vec!["bad.example".to_string(), "ads.example.net".to_string()];
+        settings.bypass_apps = vec!["firefox".to_string(), "/usr/bin/curl".to_string()];
+
+        // 1. SOCKS5 with IPv6 brackets
+        let mut socks = base_proxy("socks5");
+        socks.host = "[2001:db8::1]".to_string();
+        socks.port = 1080;
+        let cfg_socks = build_singbox_config_with_iface_and_secret(&socks, &settings, 19091, "sec123", None);
+        assert_eq!(cfg_socks["outbounds"][0]["server"], "2001:db8::1");
+        assert_eq!(cfg_socks["dns"]["strategy"], "prefer_ipv4");
+        assert_eq!(cfg_socks["route"]["find_process"], true);
+        assert_eq!(cfg_socks["experimental"]["clash_api"]["secret"], "sec123");
+        assert_eq!(
+            cfg_socks["inbounds"][1]["address"],
+            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+        );
+        check_with_singbox(&cfg_socks);
+
+        // 2. HTTP with TLS and IP literal (no server_name set to IP)
+        let mut http = base_proxy("http");
+        http.host = "198.51.100.10".to_string();
+        http.security = Some("tls".to_string());
+        let cfg_http = build_singbox_config_with_iface_and_secret(&http, &settings, 19092, "sec123", None);
+        assert!(cfg_http["outbounds"][0]["tls"].get("server_name").is_none());
+        check_with_singbox(&cfg_http);
+
+        // 3. VLESS Reality TCP (flow kept)
+        let mut vless_reality = base_proxy("vless");
+        vless_reality.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        vless_reality.security = Some("reality".to_string());
+        vless_reality.sni = Some("www.microsoft.com".to_string());
+        vless_reality.public_key = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string());
+        vless_reality.short_id = Some("01234567".to_string());
+        vless_reality.flow = Some("xtls-rprx-vision".to_string());
+        let cfg_vless_r = build_singbox_config_with_iface_and_secret(&vless_reality, &settings, 19093, "sec123", None);
+        assert_eq!(cfg_vless_r["outbounds"][0]["flow"], "xtls-rprx-vision");
+        check_with_singbox(&cfg_vless_r);
+
+        // 4. VLESS WS TLS (flow MUST be omitted)
+        let mut vless_ws = base_proxy("vless");
+        vless_ws.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        vless_ws.security = Some("tls".to_string());
+        vless_ws.transport = Some("ws".to_string());
+        vless_ws.path = Some("/ws".to_string());
+        vless_ws.flow = Some("xtls-rprx-vision".to_string());
+        let cfg_vless_ws = build_singbox_config_with_iface_and_secret(&vless_ws, &settings, 19094, "sec123", None);
+        assert!(cfg_vless_ws["outbounds"][0].get("flow").is_none());
+        check_with_singbox(&cfg_vless_ws);
+
+        // 5. VLESS gRPC TLS
+        let mut vless_grpc = base_proxy("vless");
+        vless_grpc.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        vless_grpc.security = Some("tls".to_string());
+        vless_grpc.transport = Some("grpc".to_string());
+        vless_grpc.path = Some("grpc-svc".to_string());
+        let cfg_vless_grpc = build_singbox_config_with_iface_and_secret(&vless_grpc, &settings, 19095, "sec123", None);
+        check_with_singbox(&cfg_vless_grpc);
+
+        // 6. VMess
+        let mut vmess = base_proxy("vmess");
+        vmess.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        vmess.security = Some("tls".to_string());
+        vmess.transport = Some("ws".to_string());
+        let cfg_vmess = build_singbox_config_with_iface_and_secret(&vmess, &settings, 19096, "sec123", None);
+        check_with_singbox(&cfg_vmess);
+
+        // 7. Trojan
+        let mut trojan = base_proxy("trojan");
+        trojan.password = Some("pass:123".to_string());
+        trojan.security = Some("tls".to_string());
+        let cfg_trojan = build_singbox_config_with_iface_and_secret(&trojan, &settings, 19097, "sec123", None);
+        check_with_singbox(&cfg_trojan);
+
+        // 8. Shadowsocks + Global mode + lan_bypass = false + system DNS
+        let mut ss = base_proxy("shadowsocks");
+        ss.method = Some("2022-blake3-aes-128-gcm".to_string());
+        ss.password = Some("aaaaaaaaaaaaaaaaaaaaaa==".to_string());
+        let mut global_settings = settings.clone();
+        global_settings.routing_mode = "global".to_string();
+        global_settings.lan_bypass = false;
+        global_settings.dns_server = "system".to_string();
+        let cfg_ss = build_singbox_config_with_iface_and_secret(&ss, &global_settings, 19098, "sec123", None);
+        let rules = cfg_ss["route"]["rules"].as_array().expect("route rules");
+        assert!(rules.iter().any(|r| r["ip_cidr"] == json!(["127.0.0.0/8", "::1/128"])));
+        check_with_singbox(&cfg_ss);
+    }
 }

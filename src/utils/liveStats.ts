@@ -100,10 +100,11 @@ export function ensureTrafficListener() {
   trafficSubscribed = true;
   const generation = ++trafficGeneration;
   void onCoreTraffic((sample) => {
+    if (connectedAtMs === null) return;
     lastTrafficAtMs = Date.now();
     snapshot = {
       ...snapshot,
-      sessionSeconds: connectedAtMs !== null ? computeSessionSeconds() : snapshot.sessionSeconds,
+      sessionSeconds: computeSessionSeconds(),
       downHistory: [...snapshot.downHistory.slice(1), sample.down],
       upHistory: [...snapshot.upHistory.slice(1), sample.up],
       totalDown: snapshot.totalDown + sample.down,

@@ -308,7 +308,7 @@ export function Requests({
             borderTop: "2px solid var(--warn-border)",
             color: "var(--warn)",
           }}
-          className="rounded-full px-5 py-2.5 text-[12.5px] font-medium flex items-center justify-between gap-3 animate-chip-pop"
+          className="rounded-[24px] px-5 py-2.5 text-[12.5px] font-medium flex items-center justify-between gap-3 animate-chip-pop"
         >
           <span>
             Сейчас выбран режим <strong>Глобальный (Global)</strong>. Белый и чёрный списки
@@ -489,15 +489,15 @@ export function Requests({
                   <div className="col-span-3 min-w-0">
                     <span
                       style={statusMeta.style}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold max-w-full overflow-hidden"
                     >
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
-                      <span>{statusMeta.label}</span>
+                      <span className="truncate">{statusMeta.label}</span>
                     </span>
                   </div>
 
                   {/* Upload / Download */}
-                  <div className="col-span-3 text-right text-[11.5px] font-num font-semibold text-[var(--text-secondary)] whitespace-nowrap">
+                  <div className="col-span-3 min-w-0 text-right text-[11.5px] font-num font-semibold text-[var(--text-secondary)] truncate">
                     <span className="text-[var(--accent)]">↑</span> {formatBytes(conn.upload)}
                     <span className="mx-1 opacity-40">/</span>
                     <span className="text-[var(--success)]">↓</span> {formatBytes(conn.download)}
@@ -558,12 +558,12 @@ export function Requests({
                     backgroundColor: "var(--bg-control)",
                     borderTop: "2px solid var(--border-top)",
                   }}
-                  className="rounded-[20px] px-3 py-2.5"
+                  className="rounded-[20px] px-3 py-2.5 min-w-0"
                 >
                   <div className="text-[10px] text-[var(--text-secondary)] uppercase font-bold">
                     Сеть
                   </div>
-                  <div className="font-semibold text-[var(--text-primary)] uppercase mt-0.5">
+                  <div className="font-semibold text-[var(--text-primary)] uppercase mt-0.5 truncate">
                     {selected.network || "tcp"} · {selected.inboundType || "—"}
                   </div>
                 </div>
@@ -625,14 +625,15 @@ export function Requests({
                               color: "var(--text-secondary)",
                             }
                       }
-                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer"
+                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer max-w-full truncate"
                     >
                       {selected.host}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRuleInput(rootSuggestion)}
+                      onClick={() => setRuleInput(`*.${rootSuggestion}`)}
                       style={
+                        ruleInput.toLowerCase() === `*.${rootSuggestion}` ||
                         ruleInput.toLowerCase() === rootSuggestion
                           ? { backgroundColor: "var(--accent)", color: "#ffffff" }
                           : {
@@ -640,7 +641,7 @@ export function Requests({
                               color: "var(--text-secondary)",
                             }
                       }
-                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer"
+                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer max-w-full truncate"
                     >
                       *.{rootSuggestion}
                     </button>

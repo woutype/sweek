@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatedModal } from "../components/AnimatedModal";
 import {
   BoltIcon,
@@ -19,7 +19,7 @@ import {
   RoutingMode,
 } from "../types";
 import { TrafficGraph } from "../components/TrafficGraph";
-import { formatBytes, protocolLabel } from "../utils/proxyParser";
+import { formatBytes, formatSpeed, protocolLabel } from "../utils/proxyParser";
 import { useLiveStats } from "../utils/liveStats";
 
 interface DashboardProps {
@@ -59,6 +59,15 @@ export function Dashboard({
   const { sessionSeconds, downHistory, upHistory, totalDown, totalUp } = useLiveStats();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [shockwaveKey, setShockwaveKey] = useState(0);
+  const goToProxiesTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (goToProxiesTimerRef.current) {
+        window.clearTimeout(goToProxiesTimerRef.current);
+      }
+    };
+  }, []);
 
   const isConnected = connectionState === "connected";
   const isConnecting = connectionState === "connecting";
@@ -179,7 +188,7 @@ export function Dashboard({
                 <span className="font-num text-[10.5px] opacity-80">{formatBytes(totalDown)}</span>
               </div>
               <div className="text-[14px] font-bold font-num mt-0.5 truncate">
-                {formatBytes(downSpeed)}/s
+                {formatSpeed(downSpeed)}
               </div>
             </div>
             <div className="glass-card rounded-[24px] px-3.5 py-2.5">
@@ -190,7 +199,7 @@ export function Dashboard({
                 <span className="font-num text-[10.5px] opacity-80">{formatBytes(totalUp)}</span>
               </div>
               <div className="text-[14px] font-bold font-num mt-0.5 truncate">
-                {formatBytes(upSpeed)}/s
+                {formatSpeed(upSpeed)}
               </div>
             </div>
           </div>
@@ -641,7 +650,13 @@ export function Dashboard({
                   type="button"
                   onClick={() => {
                     requestClose();
-                    window.setTimeout(onGoToProxies, 160);
+                    if (goToProxiesTimerRef.current) {
+                      window.clearTimeout(goToProxiesTimerRef.current);
+                    }
+                    goToProxiesTimerRef.current = window.setTimeout(() => {
+                      goToProxiesTimerRef.current = null;
+                      onGoToProxies();
+                    }, 160);
                   }}
                   className="pill-primary h-[42px] px-6 text-[13.5px] font-semibold cursor-pointer"
                 >

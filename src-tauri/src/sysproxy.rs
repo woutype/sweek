@@ -66,7 +66,7 @@ fn enable_linux_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
                         "set",
                         "org.gnome.system.proxy",
                         "ignore-hosts",
-                        "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']",
+                        "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7', 'fe80::/10']",
                     ],
                 );
             } else {
@@ -106,9 +106,9 @@ fn enable_linux_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
             );
         }
         let no_proxy = if lan_bypass {
-            "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+            "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10"
         } else {
-            "localhost,127.0.0.1"
+            "localhost,127.0.0.1,::1"
         };
         let _ = run_quiet(
             tool,
@@ -202,9 +202,9 @@ fn enable_windows_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     let server = format!("127.0.0.1:{port}");
     let override_list = if lan_bypass {
-        "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>"
+        "localhost;127.*;::1;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;fc00::/7;fe80::/10;<local>"
     } else {
-        "localhost;127.*;<local>"
+        "localhost;127.*;::1;<local>"
     };
 
     run_reg(&["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])?;
@@ -258,32 +258,52 @@ fn macos_network_services() -> Vec<String> {
 fn enable_macos_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
     let port_str = port.to_string();
     let services = macos_network_services();
+    if services.is_empty() {
+        return Err("Не найдены активные сетевые службы macOS".to_string());
+    }
     let bypass: Vec<&str> = if lan_bypass {
         vec![
             "localhost",
             "127.0.0.1",
+            "::1",
             "10.0.0.0/8",
             "172.16.0.0/12",
             "192.168.0.0/16",
+            "169.254.0.0/16",
+            "fc00::/7",
+            "fe80::/10",
             "*.local",
         ]
     } else {
-        vec!["localhost", "127.0.0.1"]
+        vec!["localhost", "127.0.0.1", "::1"]
     };
 
+    let mut any_ok = false;
     for svc in services {
-        let _ = Command::new("networksetup")
+        let web_ok = Command::new("networksetup")
             .args(["-setwebproxy", &svc, "127.0.0.1", &port_str])
-            .output();
-        let _ = Command::new("networksetup")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let sec_ok = Command::new("networksetup")
             .args(["-setsecurewebproxy", &svc, "127.0.0.1", &port_str])
-            .output();
-        let _ = Command::new("networksetup")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let socks_ok = Command::new("networksetup")
             .args(["-setsocksfirewallproxy", &svc, "127.0.0.1", &port_str])
-            .output();
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
         let mut bypass_args = vec!["-setproxybypassdomains", svc.as_str()];
         bypass_args.extend(bypass.iter().copied());
         let _ = Command::new("networksetup").args(&bypass_args).output();
+        if web_ok || sec_ok || socks_ok {
+            any_ok = true;
+        }
+    }
+    if !any_ok {
+        return Err("Не удалось настроить системный прокси через networksetup".to_string());
     }
     Ok(())
 }

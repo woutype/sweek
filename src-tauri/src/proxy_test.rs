@@ -1,8 +1,16 @@
 use crate::core as sweek_core;
 use crate::models::{ProxyItem, ProxyTestResult};
+use crate::storage;
 use serde::Deserialize;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, ToSocketAddrs};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tauri::Manager;
+
+const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -24,6 +32,18 @@ struct IpInfoResponse {
     country: Option<String>,
 }
 
+fn fail_result(msg: impl Into<String>) -> ProxyTestResult {
+    ProxyTestResult {
+        ok: false,
+        latency_ms: None,
+        speed_mbps: None,
+        exit_ip: None,
+        country: None,
+        country_code: None,
+        error: Some(msg.into()),
+    }
+}
+
 fn pct_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -42,7 +62,7 @@ fn pct_encode(s: &str) -> String {
 
 fn build_socks5_url(proxy: &ProxyItem, scheme: &str) -> String {
     // IPv6 literals must be wrapped in brackets inside a URL authority.
-    let bare_host = proxy.host.trim().trim_start_matches('[').trim_end_matches(']');
+    let bare_host = sweek_core::strip_host_brackets(&proxy.host);
     let host = if bare_host.contains(':') {
         format!("[{bare_host}]")
     } else {
@@ -65,11 +85,12 @@ fn build_socks5_url(proxy: &ProxyItem, scheme: &str) -> String {
     }
 }
 
-fn build_proxy_client(proxy_url: &str) -> Result<reqwest::Client, String> {
+fn build_proxy_client(proxy_url: &str, danger_insecure: bool) -> Result<reqwest::Client, String> {
     let reqwest_proxy =
         reqwest::Proxy::all(proxy_url).map_err(|e| format!("Некорректный адрес прокси: {e}"))?;
     reqwest::Client::builder()
         .proxy(reqwest_proxy)
+        .danger_accept_invalid_certs(danger_insecure)
         .pool_max_idle_per_host(2)
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(7))
@@ -79,6 +100,9 @@ fn build_proxy_client(proxy_url: &str) -> Result<reqwest::Client, String> {
 
 /// Tests any supported proxy protocol (SOCKS5, HTTP/HTTPS, VLESS, VMess, Trojan, Shadowsocks).
 pub async fn test_proxy(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestResult {
+    if let Err(e) = sweek_core::validate_proxy_item(proxy) {
+        return fail_result(e);
+    }
     match proxy.protocol.trim().to_lowercase().as_str() {
         "" | "socks5" | "socks" => test_socks5_proxy(proxy).await,
         "http" => test_http_proxy(proxy).await,
@@ -93,19 +117,10 @@ async fn test_http_proxy(proxy: &ProxyItem) -> ProxyTestResult {
         "http"
     };
     let proxy_url = build_socks5_url(proxy, scheme);
-    let client = match build_proxy_client(&proxy_url) {
+    let insecure = proxy.insecure == Some(true);
+    let client = match build_proxy_client(&proxy_url, insecure) {
         Ok(c) => c,
-        Err(e) => {
-            return ProxyTestResult {
-                ok: false,
-                latency_ms: None,
-                speed_mbps: None,
-                exit_ip: None,
-                country: None,
-                country_code: None,
-                error: Some(e),
-            };
-        }
+        Err(e) => return fail_result(e),
     };
     match measure_real_ping(&client).await {
         Ok(ping_ms) => {
@@ -121,37 +136,56 @@ async fn test_http_proxy(proxy: &ProxyItem) -> ProxyTestResult {
                 error: None,
             }
         }
-        Err(e) => ProxyTestResult {
-            ok: false,
-            latency_ms: None,
-            speed_mbps: None,
-            exit_ip: None,
-            country: None,
-            country_code: None,
-            error: Some(format!("{e}. Проверьте данные HTTP-прокси.")),
-        },
+        Err(e) => fail_result(format!("{e}. Проверьте данные HTTP-прокси.")),
     }
+}
+
+struct TempSingboxGuard {
+    child: Option<Child>,
+    cfg_path: PathBuf,
+}
+
+impl Drop for TempSingboxGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&self.cfg_path);
+    }
+}
+
+fn temp_test_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .or_else(|| {
+            storage::data_file_path()
+                .parent()
+                .map(|p| p.join("cache"))
+        })
+        .ok_or_else(|| "Не удалось определить папку кеша для теста".to_string())?;
+    let dir = base.join("proxy-tests");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Не удалось создать папку кеша для теста: {e}"))?;
+    storage::set_private_dir_perms(&dir);
+    Ok(dir)
 }
 
 /// Spawns a short-lived local sing-box instance on an ephemeral port to test VLESS/VMess/Trojan/SS.
 async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestResult {
-    let fail = |msg: String| ProxyTestResult {
-        ok: false,
-        latency_ms: None,
-        speed_mbps: None,
-        exit_ip: None,
-        country: None,
-        country_code: None,
-        error: Some(msg),
-    };
-
     let bin = match sweek_core::resolve_singbox_binary(app) {
         Ok(b) => b,
-        Err(e) => return fail(e),
+        Err(e) => return fail_result(e),
     };
     let port = match sweek_core::pick_free_port() {
         Some(p) => p,
-        None => return fail("Не удалось выделить локальный порт для теста".to_string()),
+        None => return fail_result("Не удалось выделить локальный порт для теста"),
+    };
+    let cfg_dir = match temp_test_config_dir(app) {
+        Ok(d) => d,
+        Err(e) => return fail_result(e),
     };
 
     let outbound = sweek_core::build_proxy_outbound(proxy);
@@ -172,19 +206,19 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
         }
     });
 
-    let cfg_path = std::env::temp_dir().join(format!(
+    let cfg_path = cfg_dir.join(format!(
         "sweek-test-{}-{port}.json",
         std::process::id()
     ));
-    if let Err(e) = std::fs::write(&cfg_path, cfg.to_string()) {
-        return fail(format!("Ошибка временного конфига: {e}"));
+    if let Err(e) = storage::write_private_file(&cfg_path, cfg.to_string().as_bytes()) {
+        return fail_result(format!("Ошибка временного конфига: {e}"));
     }
 
     let mut cmd = Command::new(&bin);
     cmd.args(["run", "-c"])
         .arg(&cfg_path)
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -194,17 +228,42 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_file(&cfg_path);
-            return fail(format!("Не удалось запустить sing-box для теста: {e}"));
+            return fail_result(format!("Не удалось запустить sing-box для теста: {e}"));
         }
+    };
+
+    let stderr_tail: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let buf = stderr_tail.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut guard) = buf.lock() {
+                    if guard.len() >= 10 {
+                        guard.remove(0);
+                    }
+                    guard.push(line);
+                }
+            }
+        });
+    }
+
+    let mut guard = TempSingboxGuard {
+        child: Some(child),
+        cfg_path: cfg_path.clone(),
     };
 
     // Wait up to 2s for local test port to open
     let addr = format!("127.0.0.1:{port}");
     let mut ready = false;
+    let mut exited_early = false;
     for _ in 0..25 {
         tokio::time::sleep(Duration::from_millis(80)).await;
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
+        if let Some(child_ref) = guard.child.as_mut() {
+            if let Ok(Some(_)) = child_ref.try_wait() {
+                exited_early = true;
+                break;
+            }
         }
         if matches!(
             tokio::time::timeout(
@@ -220,10 +279,23 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
     }
 
     let result = if !ready {
-        fail("Некорректная конфигурация узла или сервер не отвечает".to_string())
+        let err_detail = stderr_tail
+            .lock()
+            .ok()
+            .and_then(|b| b.last().cloned())
+            .filter(|s| !s.trim().is_empty());
+        if exited_early {
+            if let Some(detail) = err_detail {
+                fail_result(format!("Некорректная конфигурация узла: {detail}"))
+            } else {
+                fail_result("Некорректная конфигурация узла или ядро завершилось с ошибкой")
+            }
+        } else {
+            fail_result("Некорректная конфигурация узла или сервер не отвечает")
+        }
     } else {
         let local_proxy_url = format!("socks5h://127.0.0.1:{port}");
-        match build_proxy_client(&local_proxy_url) {
+        match build_proxy_client(&local_proxy_url, false) {
             Ok(client) => match measure_real_ping(&client).await {
                 Ok(ping_ms) => {
                     let speed_mbps = measure_download_speed_mbps(&client).await;
@@ -238,29 +310,129 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
                         error: None,
                     }
                 }
-                Err(e) => fail(format!("{e}. Проверьте параметры подключения.")),
+                Err(e) => fail_result(format!("{e}. Проверьте параметры подключения.")),
             },
-            Err(e) => fail(e),
+            Err(e) => fail_result(e),
         }
     };
 
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&cfg_path);
+    if let Some(mut c) = guard.child.take() {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = c.kill();
+            let _ = c.wait();
+        })
+        .await;
+    }
+    let _ = std::fs::remove_file(&guard.cfg_path);
     result
+}
+
+fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            let is_benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || is_cgnat
+                || is_benchmark
+                || octets[0] == 0
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_ssrf_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+        }
+    }
+}
+
+fn validate_subscription_url_sync(url: &reqwest::Url) -> Result<(), String> {
+    match url.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!(
+                "Неподдерживаемая схема URL подписки: {other} (разрешены только http/https)"
+            ));
+        }
+    }
+
+    let Some(host_raw) = url.host_str() else {
+        return Err("URL подписки должен содержать имя хоста".to_string());
+    };
+    let host = sweek_core::strip_host_brackets(host_raw).to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return Err("Запрещён локальный адрес подписки".to_string());
+    }
+
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_blocked_ssrf_ip(ip) {
+            return Err("Запрещён внутренний или зарезервированный IP-адрес подписки".to_string());
+        }
+        return Ok(());
+    }
+
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(addrs) = (host.as_str(), port).to_socket_addrs() {
+        for addr in addrs {
+            if is_blocked_ssrf_ip(addr.ip()) {
+                return Err("Домен подписки указывает на внутренний IP-адрес".to_string());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Fetches a remote subscription URL and returns its raw body (decoding happens on frontend or here).
 pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("Некорректный URL подписки: {e}"))?;
+
+    let parsed_check = parsed.clone();
+    tokio::task::spawn_blocking(move || validate_subscription_url_sync(&parsed_check))
+        .await
+        .map_err(|e| format!("Ошибка проверки URL подписки: {e}"))??;
+
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Слишком много перенаправлений");
+        }
+        if let Err(reason) = validate_subscription_url_sync(attempt.url()) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    });
+
     let client = reqwest::Client::builder()
+        .redirect(redirect_policy)
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(6))
         .user_agent("Sweek/0.2.4")
         .build()
         .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
 
-    let resp = client
-        .get(url.trim())
+    let mut resp = client
+        .get(parsed)
         .send()
         .await
         .map_err(|e| format!("Не удалось загрузить подписку: {e}"))?;
@@ -269,104 +441,75 @@ pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
         return Err(format!("Сервер подписки вернул HTTP {}", resp.status()));
     }
 
-    resp.text()
+    if let Some(len) = resp.content_length() {
+        if len > MAX_SUBSCRIPTION_BYTES as u64 {
+            return Err("Ответ подписки превышает лимит 10 МБ".to_string());
+        }
+    }
+
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))
+        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
+            return Err("Ответ подписки превышает лимит 10 МБ".to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(body).map_err(|_| "Ответ подписки не является корректным UTF-8 текстом".to_string())
 }
 
 /// Measures true proxy round-trip ping (like v2rayN / Clash urltest) using a keep-alive
 /// HTTPS endpoint, plus download speed in MB/s and exit IP/country.
 pub async fn test_socks5_proxy(proxy: &ProxyItem) -> ProxyTestResult {
-    // Try socks5h:// (remote DNS) first, then fallback to socks5:// (local DNS)
-    // in case the SOCKS5 server does not support ATYP=0x03 domain requests.
-    let mut last_err = String::from("Нет ответа от прокси");
+    // Always use socks5h:// (remote DNS) so DNS never leaks locally on timeout or failure.
+    let proxy_url = build_socks5_url(proxy, "socks5h");
+    let client = match build_proxy_client(&proxy_url, false) {
+        Ok(c) => c,
+        Err(e) => return fail_result(e),
+    };
 
-    for scheme in ["socks5h", "socks5"] {
-        let proxy_url = build_socks5_url(proxy, scheme);
-        let client = match build_proxy_client(&proxy_url) {
-            Ok(c) => c,
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
+    match measure_real_ping(&client).await {
+        Ok(ping_ms) => {
+            let speed_mbps = measure_download_speed_mbps(&client).await;
+            let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
 
-        match measure_real_ping(&client).await {
-            Ok(ping_ms) => {
-                let speed_mbps = measure_download_speed_mbps(&client).await;
-                let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
-
-                return ProxyTestResult {
-                    ok: true,
-                    latency_ms: Some(ping_ms),
-                    speed_mbps,
-                    exit_ip,
-                    country,
-                    country_code,
-                    error: None,
-                };
-            }
-            Err(e) => {
-                last_err = e;
+            ProxyTestResult {
+                ok: true,
+                latency_ms: Some(ping_ms),
+                speed_mbps,
+                exit_ip,
+                country,
+                country_code,
+                error: None,
             }
         }
-    }
-
-    let friendly_err = format!(
-        "{last_err}. Попробуйте выключить дополнительный VPN или проверьте данные прокси."
-    );
-
-    ProxyTestResult {
-        ok: false,
-        latency_ms: None,
-        speed_mbps: None,
-        exit_ip: None,
-        country: None,
-        country_code: None,
-        error: Some(friendly_err),
+        Err(e) => fail_result(format!(
+            "{e}. Попробуйте выключить дополнительный VPN или проверьте данные прокси."
+        )),
     }
 }
 
 /// Checks current direct/system exit IP & speed (used for Leak Test in Settings).
 pub async fn check_direct_ip() -> ProxyTestResult {
-    static DIRECT_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    let client = match DIRECT_CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(8))
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .ok()
-        })
-        .as_ref()
+    let client = match reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(5))
+        .build()
     {
-        Some(c) => c,
-        None => {
-            return ProxyTestResult {
-                ok: false,
-                latency_ms: None,
-                speed_mbps: None,
-                exit_ip: None,
-                country: None,
-                country_code: None,
-                error: Some("Ошибка клиента".to_string()),
-            };
-        }
+        Ok(c) => c,
+        Err(_) => return fail_result("Ошибка клиента"),
     };
 
     let ping_ms = measure_real_ping(&client).await.ok();
     let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
 
     if exit_ip.is_none() && ping_ms.is_none() {
-        return ProxyTestResult {
-            ok: false,
-            latency_ms: None,
-            speed_mbps: None,
-            exit_ip: None,
-            country: None,
-            country_code: None,
-            error: Some("Нет ответа от сети".to_string()),
-        };
+        return fail_result("Нет ответа от сети");
     }
 
     ProxyTestResult {
@@ -394,10 +537,24 @@ async fn measure_real_ping(client: &reqwest::Client) -> Result<u64, String> {
             Ok(resp) if resp.status().is_success() => {
                 let _ = resp.bytes().await;
                 let start = Instant::now();
-                if let Ok(resp2) = client.get(url).send().await {
-                    let _ = resp2.bytes().await;
-                    let ms = start.elapsed().as_millis() as u64;
-                    return Ok(ms.max(1));
+                match client.get(url).send().await {
+                    Ok(resp2) if resp2.status().is_success() => {
+                        let _ = resp2.bytes().await;
+                        let ms = start.elapsed().as_millis() as u64;
+                        return Ok(ms.max(1));
+                    }
+                    Ok(resp2) => {
+                        last_err = format!("HTTP {}", resp2.status());
+                    }
+                    Err(e) => {
+                        last_err = if e.is_timeout() {
+                            String::from("Таймаут ответа от прокси")
+                        } else if e.is_connect() {
+                            String::from("Не удалось подключиться к прокси")
+                        } else {
+                            String::from("Нет ответа от прокси")
+                        };
+                    }
                 }
             }
             Ok(resp) => {
@@ -468,6 +625,75 @@ async fn measure_download_speed_mbps(client: &reqwest::Client) -> Option<f64> {
     Some((mb_per_sec * 100.0).round() / 100.0)
 }
 
+fn iso2_country_name(code: &str) -> Option<&'static str> {
+    match code.trim().to_ascii_uppercase().as_str() {
+        "AD" => Some("Andorra"),
+        "AE" => Some("United Arab Emirates"),
+        "AM" => Some("Armenia"),
+        "AR" => Some("Argentina"),
+        "AT" => Some("Austria"),
+        "AU" => Some("Australia"),
+        "AZ" => Some("Azerbaijan"),
+        "BE" => Some("Belgium"),
+        "BG" => Some("Bulgaria"),
+        "BR" => Some("Brazil"),
+        "BY" => Some("Belarus"),
+        "CA" => Some("Canada"),
+        "CH" => Some("Switzerland"),
+        "CL" => Some("Chile"),
+        "CN" => Some("China"),
+        "CY" => Some("Cyprus"),
+        "CZ" => Some("Czechia"),
+        "DE" => Some("Germany"),
+        "DK" => Some("Denmark"),
+        "EE" => Some("Estonia"),
+        "ES" => Some("Spain"),
+        "FI" => Some("Finland"),
+        "FR" => Some("France"),
+        "GB" => Some("United Kingdom"),
+        "GE" => Some("Georgia"),
+        "GR" => Some("Greece"),
+        "HK" => Some("Hong Kong"),
+        "HR" => Some("Croatia"),
+        "HU" => Some("Hungary"),
+        "ID" => Some("Indonesia"),
+        "IE" => Some("Ireland"),
+        "IL" => Some("Israel"),
+        "IN" => Some("India"),
+        "IS" => Some("Iceland"),
+        "IT" => Some("Italy"),
+        "JP" => Some("Japan"),
+        "KR" => Some("South Korea"),
+        "KZ" => Some("Kazakhstan"),
+        "LT" => Some("Lithuania"),
+        "LU" => Some("Luxembourg"),
+        "LV" => Some("Latvia"),
+        "MD" => Some("Moldova"),
+        "MX" => Some("Mexico"),
+        "MY" => Some("Malaysia"),
+        "NL" => Some("Netherlands"),
+        "NO" => Some("Norway"),
+        "NZ" => Some("New Zealand"),
+        "PL" => Some("Poland"),
+        "PT" => Some("Portugal"),
+        "RO" => Some("Romania"),
+        "RS" => Some("Serbia"),
+        "RU" => Some("Russia"),
+        "SE" => Some("Sweden"),
+        "SG" => Some("Singapore"),
+        "SK" => Some("Slovakia"),
+        "TH" => Some("Thailand"),
+        "TR" => Some("Turkey"),
+        "TW" => Some("Taiwan"),
+        "UA" => Some("Ukraine"),
+        "US" => Some("United States"),
+        "UZ" => Some("Uzbekistan"),
+        "VN" => Some("Vietnam"),
+        "ZA" => Some("South Africa"),
+        _ => None,
+    }
+}
+
 async fn fetch_exit_ip_info(
     client: &reqwest::Client,
 ) -> (Option<String>, Option<String>, Option<String>) {
@@ -484,10 +710,56 @@ async fn fetch_exit_ip_info(
     if let Ok(resp) = client.get("https://ipinfo.io/json").send().await {
         if resp.status().is_success() {
             if let Ok(info) = resp.json::<IpInfoResponse>().await {
-                return (info.ip, info.country.clone(), info.country);
+                let country_code = info
+                    .country
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_uppercase());
+                let country = country_code
+                    .as_deref()
+                    .and_then(|c| iso2_country_name(c).map(str::to_string))
+                    .or_else(|| country_code.clone());
+                return (info.ip, country, country_code);
             }
         }
     }
 
     (None, None, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_ssrf_ips_and_allows_public() {
+        assert!(is_blocked_ssrf_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("172.16.5.4".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("192.168.1.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("100.64.0.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("::1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("fc00::1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("fe80::1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_blocked_ssrf_ip("1.1.1.1".parse().unwrap()));
+        assert!(!is_blocked_ssrf_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn builds_socks5_url_with_ipv6_and_encoding() {
+        let proxy = ProxyItem {
+            host: "[2001:db8::1]".to_string(),
+            port: 1080,
+            username: Some("u@ser".to_string()),
+            password: Some("p:a/s?".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_socks5_url(&proxy, "socks5h"),
+            "socks5h://u%40ser:p%3Aa%2Fs%3F@[2001:db8::1]:1080"
+        );
+    }
 }

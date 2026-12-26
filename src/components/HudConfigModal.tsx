@@ -122,31 +122,36 @@ function PillSlider({
           <div
             aria-hidden="true"
             style={{
-              width: `${pct}%`,
               backgroundColor: "var(--accent)",
-              transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+              transform: `scaleX(${pct / 100})`,
+              transition: dragging ? "none" : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
             }}
-            className="pointer-events-none absolute inset-y-0 left-0 rounded-full"
+            className="pointer-events-none absolute inset-0 origin-left rounded-full"
           />
         </div>
 
-        {/* Sleek horizontal rounded pill handle */}
+        {/* Sleek horizontal rounded pill handle (100% GPU transform positioning) */}
         <div
           aria-hidden="true"
           style={{
-            left: `calc(${pct}% - 11px)`,
-            backgroundColor: "#f3f3f5",
-            boxShadow: dragging
-              ? "0 0 0 3px var(--bg-control), 0 0 12px rgba(139, 92, 246, 0.7)"
-              : "0 0 0 3px var(--bg-control), 0 2px 6px rgba(0, 0, 0, 0.45)",
-            transition: dragging
-              ? "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)"
-              : "left 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+            transform: `translate3d(${pct}%, 0, 0)`,
+            transition: dragging ? "none" : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
-          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-[22px] h-[12px] rounded-full ${
-            dragging ? "scale-x-110 scale-y-95" : "group-hover:scale-105"
-          }`}
-        />
+          className="pointer-events-none absolute inset-y-0 left-[11px] right-[11px]"
+        >
+          <div
+            style={{
+              backgroundColor: "var(--text-primary)",
+              boxShadow: dragging
+                ? "0 0 0 3px var(--bg-control), 0 0 12px rgba(139, 92, 246, 0.7)"
+                : "0 0 0 3px var(--bg-control), 0 2px 6px rgba(0, 0, 0, 0.38)",
+              transition: "transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+            }}
+            className={`absolute top-1/2 -left-[11px] -translate-y-1/2 w-[22px] h-[12px] rounded-full ${
+              dragging ? "scale-x-110 scale-y-95" : "group-hover:scale-105"
+            }`}
+          />
+        </div>
       </div>
     </div>
   );
@@ -179,6 +184,9 @@ export function HudConfigModal({
   const [collapsedTransform, setCollapsedTransform] = useState("scale(0.88)");
   const cardRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const renderedRef = useRef(rendered);
+  renderedRef.current = rendered;
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const resolvedTheme = (): "dark" | "light" =>
     document.documentElement.classList.contains("light") ? "light" : "dark";
@@ -186,22 +194,25 @@ export function HudConfigModal({
   const computeOriginTransform = useCallback(() => {
     const card = cardRef.current;
     if (!card || !originRect) return "scale(0.88)";
-    const target = card.getBoundingClientRect();
-    if (!target.width || !target.height) return "scale(0.88)";
+    const targetW = card.offsetWidth;
+    const targetH = card.offsetHeight;
+    if (!targetW || !targetH) return "scale(0.88)";
+    const parentRect = card.parentElement?.getBoundingClientRect();
+    const targetCx = parentRect ? parentRect.left + parentRect.width / 2 : window.innerWidth / 2;
+    const targetCy = parentRect ? parentRect.top + parentRect.height / 2 : window.innerHeight / 2;
     const originCx = originRect.left + originRect.width / 2;
     const originCy = originRect.top + originRect.height / 2;
-    const targetCx = target.left + target.width / 2;
-    const targetCy = target.top + target.height / 2;
     const dx = originCx - targetCx;
     const dy = originCy - targetCy;
-    const sx = Math.max(0.18, Math.min(1, originRect.width / target.width));
-    const sy = Math.max(0.08, Math.min(1, originRect.height / target.height));
+    const sx = Math.max(0.18, Math.min(1, originRect.width / targetW));
+    const sy = Math.max(0.08, Math.min(1, originRect.height / targetH));
     return `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
   }, [originRect]);
 
   useEffect(() => {
     return () => {
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      void hideHudPreview();
     };
   }, []);
 
@@ -211,13 +222,13 @@ export function HudConfigModal({
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      if (!renderedRef.current && typeof document !== "undefined") {
+        previousFocusRef.current = document.activeElement as HTMLElement | null;
+      }
       setRendered(true);
       setPhase("from");
-    } else {
-      setPhase((prev) => {
-        if (prev === "closing") return prev;
-        return "closing";
-      });
+    } else if (renderedRef.current) {
+      setPhase((prev) => (prev === "closing" ? prev : "closing"));
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null;
@@ -226,6 +237,24 @@ export function HudConfigModal({
       }, 270);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && rendered) {
+      const raf = window.requestAnimationFrame(() => {
+        if (cardRef.current && !cardRef.current.contains(document.activeElement)) {
+          cardRef.current.focus({ preventScroll: true });
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (!rendered && previousFocusRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    }
+  }, [open, rendered]);
 
   // Measure modal center before first paint, start collapsed on the button, then morph open
   useLayoutEffect(() => {
@@ -264,6 +293,31 @@ export function HudConfigModal({
       if (e.key === "Escape") {
         e.preventDefault();
         requestClose();
+        return;
+      }
+      if (e.key === "Tab" && cardRef.current) {
+        const focusables = Array.from(
+          cardRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          cardRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !cardRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !cardRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -326,6 +380,9 @@ export function HudConfigModal({
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         style={{
           transform: isExpanded ? "translate3d(0, 0, 0) scale(1, 1)" : collapsedTransform,
@@ -337,7 +394,7 @@ export function HudConfigModal({
               : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1)",
           willChange: "transform, opacity",
         }}
-        className="glass-sheet w-full max-w-[460px] overflow-hidden"
+        className="glass-sheet w-full max-w-[460px] overflow-hidden outline-none"
       >
         <div
           style={{

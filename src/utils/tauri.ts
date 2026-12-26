@@ -29,6 +29,7 @@ export async function loadAppData(): Promise<AppData> {
       return await invoke<AppData>("load_state");
     } catch (err) {
       console.error("Failed to load state from Tauri:", err);
+      throw err;
     }
   }
   try {
@@ -48,10 +49,10 @@ export async function saveAppData(data: AppData): Promise<void> {
   if (isTauriEnv()) {
     try {
       await invoke("save_state", { data });
-      return;
     } catch (err) {
       console.error("Failed to save state via Tauri:", err);
     }
+    return;
   }
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
