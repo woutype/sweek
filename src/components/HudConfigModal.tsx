@@ -130,11 +130,11 @@ function PillSlider({
           />
         </div>
 
-        {/* Sleek vertical rounded pill handle */}
+        {/* Sleek horizontal rounded pill handle */}
         <div
           aria-hidden="true"
           style={{
-            left: `calc(${pct}% - 5px)`,
+            left: `calc(${pct}% - 11px)`,
             backgroundColor: "#f3f3f5",
             boxShadow: dragging
               ? "0 0 0 3px var(--bg-control), 0 0 12px rgba(139, 92, 246, 0.7)"
@@ -143,8 +143,8 @@ function PillSlider({
               ? "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)"
               : "left 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)",
           }}
-          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-[10px] h-[18px] rounded-full ${
-            dragging ? "scale-y-110 scale-x-90" : "group-hover:scale-y-110"
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 w-[22px] h-[12px] rounded-full ${
+            dragging ? "scale-x-110 scale-y-95" : "group-hover:scale-105"
           }`}
         />
       </div>
