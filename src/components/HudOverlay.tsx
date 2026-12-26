@@ -25,6 +25,11 @@ function getJustifyClass(position: HudPosition): string {
   return "justify-end";
 }
 
+function getAlignClass(position: HudPosition, overlay: boolean): string {
+  if (!overlay) return "items-center";
+  return position.startsWith("top-") ? "items-start" : "items-end";
+}
+
 export function HudOverlay() {
   const [payload, setPayload] = useState<HudPayload | null>(null);
   const [visible, setVisible] = useState(false);
@@ -115,15 +120,16 @@ export function HudOverlay() {
   const pos = (payload.position as HudPosition) || "bottom-right";
   const isConnected = payload.connected;
   const isLoading = Boolean(payload.loading);
+  const isOverlay = Boolean(payload.overlay);
   const isPreview = payload.preview;
   const animMs = Math.max(120, Math.min(1500, payload.animMs || 340));
   const opacityMs = Math.max(100, Math.round(animMs * 0.72));
 
   return (
     <div
-      className={`w-screen h-screen bg-transparent pointer-events-none flex items-center px-4 py-2 overflow-hidden ${getJustifyClass(
-        pos
-      )}`}
+      className={`w-screen h-screen bg-transparent pointer-events-none flex overflow-hidden ${
+        isOverlay ? "p-4" : "px-4 py-2"
+      } ${getAlignClass(pos, isOverlay)} ${getJustifyClass(pos)}`}
     >
       <div
         style={{
@@ -143,7 +149,7 @@ export function HudOverlay() {
           transition: `transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${opacityMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
           willChange: "transform, opacity",
         }}
-        className="rounded-full pl-3.5 pr-3 py-2.5 flex items-center gap-2.5 max-w-full"
+        className="rounded-full pl-3.5 pr-3 py-2.5 flex items-center gap-2.5 max-w-[408px]"
       >
         {/* Status indicator: spinner while connecting/disconnecting, glowing dot when settled */}
         {isLoading ? (

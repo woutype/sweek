@@ -854,6 +854,8 @@ struct HudPayload {
     connected: bool,
     #[serde(default)]
     loading: bool,
+    #[serde(default)]
+    overlay: bool,
     title: String,
     country: Option<String>,
     latency_ms: Option<u64>,
@@ -870,28 +872,53 @@ static HUD_ANIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 const HUD_WIDTH: f64 = 440.0;
 const HUD_HEIGHT: f64 = 88.0;
 
+fn is_linux_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 fn ensure_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(win) = app.get_webview_window("hud") {
         return Ok(win);
     }
 
-    let win = tauri::WebviewWindowBuilder::new(
+    let wayland = is_linux_wayland();
+    let mut builder = tauri::WebviewWindowBuilder::new(
         app,
         "hud",
         tauri::WebviewUrl::App("index.html?hud=1".into()),
     )
     .title("Sweek HUD")
-    .inner_size(HUD_WIDTH, HUD_HEIGHT)
     .decorations(false)
     .transparent(true)
     .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .resizable(false)
     .focusable(false)
-    .visible(false)
-    .build()
-    .map_err(|e| format!("Не удалось создать HUD-окно: {e}"))?;
+    .visible(false);
+
+    if wayland {
+        // Wayland ignores xdg_toplevel set_position() and centers small windows.
+        // Use a maximized transparent click-through overlay and place the pill via CSS.
+        builder = builder.resizable(true).maximized(true);
+    } else {
+        builder = builder.inner_size(HUD_WIDTH, HUD_HEIGHT).resizable(false);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Не удалось создать HUD-окно: {e}"))?;
 
     Ok(win)
 }
@@ -936,12 +963,18 @@ fn position_hud_window(app: &AppHandle, hud: &tauri::WebviewWindow, position: &s
 }
 
 #[tauri::command]
-async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<(), String> {
+async fn show_hud_notification(mut payload: HudPayload, app: AppHandle) -> Result<(), String> {
     let seq = HUD_ANIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
     let had_window = app.get_webview_window("hud").is_some();
     let hud = ensure_hud_window(&app)?;
+    let wayland = is_linux_wayland();
+    payload.overlay = wayland;
 
-    position_hud_window(&app, &hud, &payload.position);
+    if wayland {
+        let _ = hud.maximize();
+    } else {
+        position_hud_window(&app, &hud, &payload.position);
+    }
 
     // Give a freshly created webview a short beat to mount its React event listener
     if !had_window {
@@ -959,6 +992,12 @@ async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<()
         }
     }
     let _ = hud.show();
+    if wayland {
+        let _ = hud.maximize();
+    } else {
+        // Re-apply position after show() for X11 WMs that ignore pre-map coordinates
+        position_hud_window(&app, &hud, &payload.position);
+    }
 
     // IMPORTANT (Linux / tao 0.38): set_ignore_cursor_events(true) panics with SIGABRT
     // if called on an unrealized/hidden GTK window. Always call it strictly AFTER hud.show().

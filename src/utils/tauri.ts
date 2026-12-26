@@ -328,6 +328,7 @@ export async function createDesktopShortcut(): Promise<string> {
 export interface HudPayload {
   connected: boolean;
   loading?: boolean;
+  overlay?: boolean;
   title: string;
   country?: string | null;
   latencyMs?: number | null;
