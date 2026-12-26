@@ -74,9 +74,11 @@ export function HudOverlay() {
     return <div className="w-screen h-screen bg-transparent pointer-events-none" />;
   }
 
-  const pos = (payload.position as HudPosition) || "top-right";
+  const pos = (payload.position as HudPosition) || "bottom-right";
   const isConnected = payload.connected;
   const isPreview = payload.preview;
+  const animMs = Math.max(120, Math.min(1500, payload.animMs || 340));
+  const opacityMs = Math.max(100, Math.round(animMs * 0.72));
 
   return (
     <div
@@ -97,8 +99,7 @@ export function HudOverlay() {
             : "0 14px 36px rgba(0, 0, 0, 0.52)",
           transform: visible ? "translate3d(0, 0, 0) scale(1)" : getHiddenTransform(pos),
           opacity: visible ? (isPreview ? 0.62 : 1) : 0,
-          transition:
-            "transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+          transition: `transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${opacityMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
           willChange: "transform, opacity",
         }}
         className="rounded-full pl-3.5 pr-3 py-2.5 flex items-center gap-2.5 max-w-full"

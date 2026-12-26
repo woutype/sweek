@@ -48,6 +48,8 @@ pub struct AppSettings {
     pub global_hotkey: Option<String>,
     pub hud_enabled: bool,
     pub hud_position: String,  // "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right"
+    pub hud_anim_ms: u64,
+    pub hud_stay_ms: u64,
     pub sidebar_expanded: bool,
     pub last_tab: String,      // "dashboard" | "proxies" | "requests" | "settings"
     pub whitelist: Vec<String>,
@@ -60,18 +62,20 @@ impl Default for AppSettings {
         Self {
             capture_mode: "tun".to_string(),
             routing_mode: "rule".to_string(),
-            local_port: 10808,
+            local_port: 10811,
             dns_server: "cloudflare".to_string(),
             lan_bypass: true,
-            block_quic: false,
+            block_quic: true,
             block_ads: false,
             theme: "dark".to_string(),
             minimize_to_tray: true,
             autostart: false,
-            always_admin: false,
+            always_admin: true,
             global_hotkey: None,
             hud_enabled: true,
-            hud_position: "top-right".to_string(),
+            hud_position: "bottom-right".to_string(),
+            hud_anim_ms: 340,
+            hud_stay_ms: 2700,
             sidebar_expanded: false,
             last_tab: "dashboard".to_string(),
             whitelist: vec![

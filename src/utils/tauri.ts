@@ -333,6 +333,8 @@ export interface HudPayload {
   position: string;
   preview: boolean;
   theme: "dark" | "light";
+  animMs: number;
+  stayMs: number;
 }
 
 export async function showHudNotification(payload: HudPayload): Promise<void> {

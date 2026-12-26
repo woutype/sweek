@@ -783,6 +783,8 @@ struct HudPayload {
     position: String,
     preview: bool,
     theme: String,
+    anim_ms: u64,
+    stay_ms: u64,
 }
 
 static HUD_ANIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -877,14 +879,16 @@ async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<()
     let _ = app.emit_to("hud", "hud-show", &payload);
 
     if !payload.preview {
+        let stay_ms = payload.stay_ms.clamp(800, 15000);
+        let anim_ms = payload.anim_ms.clamp(120, 1500);
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(2700)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(stay_ms)).await;
             if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
                 return;
             }
             let _ = app_clone.emit_to("hud", "hud-hide", ());
-            tokio::time::sleep(std::time::Duration::from_millis(380)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(anim_ms + 60)).await;
             if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
                 return;
             }

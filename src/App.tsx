@@ -14,6 +14,7 @@ import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
 import { Proxies } from "./pages/Proxies";
+import { Rules } from "./pages/Rules";
 import { Requests } from "./pages/Requests";
 import { Settings } from "./pages/Settings";
 import {
@@ -96,8 +97,9 @@ function computeCoreConfigSignature(data: AppData): string {
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   dashboard: { title: "Главная", subtitle: "Панель управления Sweek" },
   proxies: { title: "Прокси", subtitle: "Серверы и подписки" },
+  rules: { title: "Правила", subtitle: "Списки, приложения и фильтры" },
   requests: { title: "Запросы", subtitle: "Активные соединения через прокси" },
-  settings: { title: "Настройки", subtitle: "Правила, сеть и система" },
+  settings: { title: "Настройки", subtitle: "Сеть, уведомления и система" },
 };
 
 function applyDocumentTheme(theme: AppSettings["theme"]) {
@@ -230,6 +232,7 @@ export function App() {
       ([loadedData, startedAtMs, autoConnect]) => {
         const validTab: TabId =
           loadedData.settings?.lastTab === "proxies" ||
+          loadedData.settings?.lastTab === "rules" ||
           loadedData.settings?.lastTab === "requests" ||
           loadedData.settings?.lastTab === "settings"
             ? loadedData.settings.lastTab
@@ -442,6 +445,8 @@ export function App() {
         position: data.settings.hudPosition,
         preview: false,
         theme: resolvedTheme,
+        animMs: data.settings.hudAnimMs,
+        stayMs: data.settings.hudStayMs,
       });
     } else if (connectionState === "disconnected" && prev === "connected") {
       void showHudNotification({
@@ -453,6 +458,8 @@ export function App() {
         position: data.settings.hudPosition,
         preview: false,
         theme: resolvedTheme,
+        animMs: data.settings.hudAnimMs,
+        stayMs: data.settings.hudStayMs,
       });
     }
   }, [
@@ -460,6 +467,8 @@ export function App() {
     loaded,
     data.settings.hudEnabled,
     data.settings.hudPosition,
+    data.settings.hudAnimMs,
+    data.settings.hudStayMs,
     data.proxies,
     data.activeProxyId,
   ]);
@@ -825,7 +834,7 @@ export function App() {
               }}
               onGoToSettings={() => {
                 if (compactMode) handleToggleCompactMode();
-                setActiveTab("settings");
+                setActiveTab("rules");
               }}
               onChangeCaptureMode={(captureMode) => updateSettings({ captureMode })}
               onChangeRoutingMode={(routingMode) => updateSettings({ routingMode })}
@@ -844,6 +853,14 @@ export function App() {
               onDeleteProxy={handleDeleteProxy}
               onTestProxy={(p) => void handleTestProxy(p)}
               onTestAll={() => void handleTestAll()}
+            />
+          )}
+
+          {!compactMode && activeTab === "rules" && (
+            <Rules
+              settings={data.settings}
+              onUpdateSettings={updateSettings}
+              onShowToast={(msg, type) => showToast(msg, type)}
             />
           )}
 

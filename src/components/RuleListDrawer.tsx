@@ -14,6 +14,8 @@ interface RuleListDrawerProps {
   preserveCase?: boolean;
   showRunningProcesses?: boolean;
   emptyText?: string;
+  canReset?: boolean;
+  onReset?: () => void;
   onChange: (next: string[]) => void;
   onClose: () => void;
 }
@@ -28,6 +30,8 @@ export function RuleListDrawer({
   preserveCase = false,
   showRunningProcesses = false,
   emptyText = "Список пока пуст. Введите домен или IP выше.",
+  canReset = false,
+  onReset,
   onChange,
   onClose,
 }: RuleListDrawerProps) {
@@ -177,8 +181,20 @@ export function RuleListDrawer({
             </button>
           </div>
 
-          <div className="text-[12px] font-num font-semibold text-[var(--text-secondary)] mb-2 shrink-0 pl-1">
-            Добавлено ({items.length})
+          <div className="flex items-center justify-between gap-2 mb-2 shrink-0 pl-1">
+            <span className="text-[12px] font-num font-semibold text-[var(--text-secondary)]">
+              Добавлено ({items.length})
+            </span>
+            {onReset && (
+              <button
+                type="button"
+                disabled={!canReset}
+                onClick={onReset}
+                className="pill-control h-[28px] px-3 text-[11.5px] font-semibold text-[var(--text-secondary)] hover:!text-[var(--danger)] cursor-pointer disabled:opacity-35"
+              >
+                Сбросить
+              </button>
+            )}
           </div>
 
           <div className="overflow-y-auto pr-1 pt-0.5 pb-2 max-h-[160px] shrink-0">

@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CloseIcon } from "./Icons";
+import { DEFAULT_SETTINGS, HudPosition } from "../types";
+import { hideHudPreview, showHudNotification } from "../utils/tauri";
+
+export const HUD_POSITIONS: {
+  id: HudPosition;
+  arrow: string;
+  label: string;
+  slideHint: string;
+}[] = [
+  { id: "top-left", arrow: "↖", label: "Слева", slideHint: "Вылет слева" },
+  { id: "top-center", arrow: "↑", label: "Центр", slideHint: "Вылет сверху" },
+  { id: "top-right", arrow: "↗", label: "Справа", slideHint: "Вылет справа" },
+  { id: "bottom-left", arrow: "↙", label: "Слева", slideHint: "Вылет слева" },
+  { id: "bottom-center", arrow: "↓", label: "Центр", slideHint: "Вылет снизу" },
+  { id: "bottom-right", arrow: "↘", label: "Справа", slideHint: "Вылет справа" },
+];
+
+interface HudConfigModalProps {
+  open: boolean;
+  originRect: DOMRect | null;
+  position: HudPosition;
+  animMs: number;
+  stayMs: number;
+  onChangePosition: (pos: HudPosition) => void;
+  onChangeTiming: (patch: { hudAnimMs?: number; hudStayMs?: number }) => void;
+  onClose: () => void;
+}
+
+export function HudConfigModal({
+  open,
+  originRect,
+  position,
+  animMs,
+  stayMs,
+  onChangePosition,
+  onChangeTiming,
+  onClose,
+}: HudConfigModalProps) {
+  const [rendered, setRendered] = useState(open);
+  const [phase, setPhase] = useState<"from" | "open" | "closing">("from");
+  const [hoveredPos, setHoveredPos] = useState<HudPosition | null>(null);
+  const [collapsedTransform, setCollapsedTransform] = useState("scale(0.88)");
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const resolvedTheme = (): "dark" | "light" =>
+    document.documentElement.classList.contains("light") ? "light" : "dark";
+
+  const computeOriginTransform = useCallback(() => {
+    const card = cardRef.current;
+    if (!card || !originRect) return "scale(0.88)";
+    const target = card.getBoundingClientRect();
+    if (!target.width || !target.height) return "scale(0.88)";
+    const originCx = originRect.left + originRect.width / 2;
+    const originCy = originRect.top + originRect.height / 2;
+    const targetCx = target.left + target.width / 2;
+    const targetCy = target.top + target.height / 2;
+    const dx = originCx - targetCx;
+    const dy = originCy - targetCy;
+    const sx = Math.max(0.18, Math.min(1, originRect.width / target.width));
+    const sy = Math.max(0.08, Math.min(1, originRect.height / target.height));
+    return `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
+  }, [originRect]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setRendered(true);
+      setPhase("from");
+    } else if (rendered && phase !== "closing") {
+      setPhase("closing");
+      closeTimerRef.current = window.setTimeout(() => {
+        setRendered(false);
+        setHoveredPos(null);
+      }, 270);
+    }
+  }, [open, rendered, phase]);
+
+  // Measure modal center before first paint, start collapsed on the button, then morph open
+  useLayoutEffect(() => {
+    if (!rendered || phase !== "from") return;
+    const t = computeOriginTransform();
+    setCollapsedTransform(t);
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        setPhase("open");
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [rendered, phase, computeOriginTransform]);
+
+  const requestClose = useCallback(() => {
+    if (phase === "closing") return;
+    setHoveredPos(null);
+    void hideHudPreview();
+    setCollapsedTransform(computeOriginTransform());
+    setPhase("closing");
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setRendered(false);
+      onClose();
+    }, 270);
+  }, [phase, computeOriginTransform, onClose]);
+
+  useEffect(() => {
+    if (!rendered || phase === "closing") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        requestClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rendered, phase, requestClose]);
+
+  if (!rendered) return null;
+
+  const isExpanded = phase === "open";
+  const previewPos = hoveredPos ?? position;
+  const isDefaultTiming =
+    animMs === DEFAULT_SETTINGS.hudAnimMs && stayMs === DEFAULT_SETTINGS.hudStayMs;
+
+  const handleHoverPos = (pos: HudPosition) => {
+    setHoveredPos(pos);
+    void showHudNotification({
+      connected: true,
+      title: "Подключён",
+      country: "Poland",
+      latencyMs: 23,
+      speedMbps: 12.4,
+      position: pos,
+      preview: true,
+      theme: resolvedTheme(),
+      animMs,
+      stayMs,
+    });
+  };
+
+  const handleLeaveGrid = () => {
+    setHoveredPos(null);
+    void hideHudPreview();
+  };
+
+  const handleTest = () => {
+    setHoveredPos(null);
+    void showHudNotification({
+      connected: true,
+      title: "Подключён",
+      country: "Poland",
+      latencyMs: 23,
+      speedMbps: 12.4,
+      position,
+      preview: false,
+      theme: resolvedTheme(),
+      animMs,
+      stayMs,
+    });
+  };
+
+  return (
+    <div
+      style={{
+        backgroundColor: "var(--bg-overlay)",
+        opacity: isExpanded ? 1 : 0,
+        transition: "opacity 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[4px] p-4"
+      onClick={requestClose}
+    >
+      <div
+        ref={cardRef}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          transform: isExpanded ? "translate3d(0, 0, 0) scale(1, 1)" : collapsedTransform,
+          opacity: phase === "closing" ? 0 : isExpanded ? 1 : 0.72,
+          borderRadius: isExpanded ? "34px" : "999px",
+          transition:
+            phase === "from"
+              ? "none"
+              : "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1)",
+          willChange: "transform, opacity",
+        }}
+        className="glass-sheet w-full max-w-[460px] overflow-hidden"
+      >
+        <div
+          style={{
+            opacity: isExpanded ? 1 : 0,
+            transition: isExpanded
+              ? "opacity 220ms ease 100ms"
+              : "opacity 110ms ease",
+          }}
+          className="p-6 space-y-4"
+        >
+          {/* Header */}
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-[15.5px] font-semibold">
+                Уведомления VPN (HUD)
+              </h2>
+              <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                Наведите на зону для предпросмотра на экране, кликните для выбора
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={requestClose}
+              className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* 3x2 Interactive Screen Position Picker */}
+          <div
+            onMouseLeave={handleLeaveGrid}
+            style={{
+              backgroundColor: "var(--bg-shell)",
+              borderTop: "2px solid var(--border-top-strong)",
+            }}
+            className="rounded-[24px] p-3 grid grid-cols-3 grid-rows-2 gap-2.5 h-[164px]"
+          >
+            {HUD_POSITIONS.map((pos) => {
+              const active = position === pos.id;
+              const isHovered = hoveredPos === pos.id;
+              return (
+                <button
+                  key={pos.id}
+                  type="button"
+                  onMouseEnter={() => handleHoverPos(pos.id)}
+                  onClick={() => onChangePosition(pos.id)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--accent-soft)",
+                          borderTop: "2px solid var(--border-accent)",
+                          boxShadow: "inset 0 0 0 1.5px var(--border-accent)",
+                        }
+                      : isHovered
+                        ? {
+                            backgroundColor: "var(--bg-control-active)",
+                            borderTop: "2px solid var(--border-top-strong)",
+                          }
+                        : {
+                            backgroundColor: "var(--bg-control)",
+                            borderTop: "2px solid var(--border-top)",
+                          }
+                  }
+                  className="btn-tactile rounded-[18px] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
+                >
+                  <span
+                    className={`text-[18px] leading-none font-bold transition-transform duration-200 ${
+                      active || isHovered
+                        ? "text-[var(--accent)] scale-110"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {pos.arrow}
+                  </span>
+                  <span
+                    className={`text-[12px] font-semibold ${
+                      active || isHovered
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {pos.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Timing sliders + Default reset button */}
+          <div
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top)",
+            }}
+            className="rounded-[24px] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] text-[var(--text-secondary)]">
+                Анимация:{" "}
+                <strong className="text-[var(--text-primary)]">
+                  {HUD_POSITIONS.find((p) => p.id === previewPos)?.slideHint}
+                </strong>
+              </span>
+              <button
+                type="button"
+                disabled={isDefaultTiming}
+                onClick={() =>
+                  onChangeTiming({
+                    hudAnimMs: DEFAULT_SETTINGS.hudAnimMs,
+                    hudStayMs: DEFAULT_SETTINGS.hudStayMs,
+                  })
+                }
+                style={{
+                  backgroundColor: "var(--bg-card)",
+                  borderTop: "2px solid var(--border-top)",
+                }}
+                className="btn-tactile h-[26px] px-3 rounded-full text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+              >
+                По умолчанию
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-[var(--text-secondary)] font-medium">
+                  Появление / убирание
+                </span>
+                <span className="font-num font-bold text-[var(--text-primary)]">
+                  {animMs} мс
+                </span>
+              </div>
+              <input
+                type="range"
+                min={140}
+                max={900}
+                step={20}
+                value={animMs}
+                onChange={(e) => onChangeTiming({ hudAnimMs: Number(e.target.value) })}
+                className="shlak-range w-full"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-[var(--text-secondary)] font-medium">
+                  Длительность показа
+                </span>
+                <span className="font-num font-bold text-[var(--text-primary)]">
+                  {(stayMs / 1000).toFixed(1)} с
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1000}
+                max={8000}
+                step={100}
+                value={stayMs}
+                onChange={(e) => onChangeTiming({ hudStayMs: Number(e.target.value) })}
+                className="shlak-range w-full"
+              />
+            </div>
+          </div>
+
+          {/* Actions */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleTest}
+              className="pill-primary h-[40px] px-4 text-[13px] font-semibold cursor-pointer"
+            >
+              Тест уведомления
+            </button>
+            <button
+              type="button"
+              onClick={requestClose}
+              className="pill-control h-[40px] px-4 text-[13px] font-semibold cursor-pointer"
+            >
+              Готово
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,12 @@
-import { HomeIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, ProxyIcon, RequestsIcon, SettingsIcon } from "./Icons";
+import {
+  HomeIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  ProxyIcon,
+  RequestsIcon,
+  SettingsIcon,
+  ShieldIcon,
+} from "./Icons";
 import { ConnectionState, TabId } from "../types";
 
 interface SidebarProps {
@@ -12,6 +20,7 @@ interface SidebarProps {
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof HomeIcon }[] = [
   { id: "dashboard", label: "Главная", icon: HomeIcon },
   { id: "proxies", label: "Прокси", icon: ProxyIcon },
+  { id: "rules", label: "Правила", icon: ShieldIcon },
   { id: "requests", label: "Запросы", icon: RequestsIcon },
   { id: "settings", label: "Настройки", icon: SettingsIcon },
 ];

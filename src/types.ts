@@ -2,7 +2,7 @@ export type CaptureMode = "tun" | "system_proxy";
 export type RoutingMode = "rule" | "global";
 export type DnsServer = "cloudflare" | "google" | "system";
 export type ThemeMode = "dark" | "light" | "system";
-export type TabId = "dashboard" | "proxies" | "requests" | "settings";
+export type TabId = "dashboard" | "proxies" | "rules" | "requests" | "settings";
 export type ConnectionState = "disconnected" | "connecting" | "connected";
 export type HudPosition =
   | "top-left"
@@ -78,6 +78,8 @@ export interface AppSettings {
   globalHotkey: string | null;
   hudEnabled: boolean;
   hudPosition: HudPosition;
+  hudAnimMs: number;
+  hudStayMs: number;
   sidebarExpanded: boolean;
   lastTab: TabId;
   whitelist: string[];
@@ -104,18 +106,20 @@ export interface ProxyTestResult {
 export const DEFAULT_SETTINGS: AppSettings = {
   captureMode: "tun",
   routingMode: "rule",
-  localPort: 10808,
+  localPort: 10811,
   dnsServer: "cloudflare",
   lanBypass: true,
-  blockQuic: false,
+  blockQuic: true,
   blockAds: false,
   theme: "dark",
   minimizeToTray: true,
   autostart: false,
-  alwaysAdmin: false,
+  alwaysAdmin: true,
   globalHotkey: null,
   hudEnabled: true,
-  hudPosition: "top-right",
+  hudPosition: "bottom-right",
+  hudAnimMs: 340,
+  hudStayMs: 2700,
   sidebarExpanded: false,
   lastTab: "dashboard",
   whitelist: ["localhost", "127.0.0.1", "*.local"],
