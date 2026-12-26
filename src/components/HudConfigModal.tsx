@@ -78,18 +78,23 @@ export function HudConfigModal({
       }
       setRendered(true);
       setPhase("from");
-    } else if (rendered && phase !== "closing") {
-      setPhase("closing");
+    } else {
+      setPhase((prev) => {
+        if (prev === "closing") return prev;
+        return "closing";
+      });
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
         setRendered(false);
         setHoveredPos(null);
       }, 270);
     }
-  }, [open, rendered, phase]);
+  }, [open]);
 
   // Measure modal center before first paint, start collapsed on the button, then morph open
   useLayoutEffect(() => {
-    if (!rendered || phase !== "from") return;
+    if (!rendered || !open) return;
     const t = computeOriginTransform();
     setCollapsedTransform(t);
     let raf2 = 0;
@@ -102,7 +107,7 @@ export function HudConfigModal({
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [rendered, phase, computeOriginTransform]);
+  }, [rendered, open, computeOriginTransform]);
 
   const requestClose = useCallback(() => {
     if (phase === "closing") return;

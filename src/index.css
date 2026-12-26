@@ -5,11 +5,11 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Flat dark surfaces, pill shapes, soft 2px top highlight, staggered fade-in.
-   Bundled offline Cyrillic fonts: Geologica (display), Manrope (body), IBM Plex Mono (numbers & mono). */
+   Bundled offline Cyrillic fonts: Unbounded (display), Manrope (body), Comfortaa (numbers/badges), IBM Plex Mono (IP/logs). */
 :root {
-  --font-display: "Geologica Variable", "Geologica", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Unbounded Variable", "Unbounded", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-body: "Manrope Variable", "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-num: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-num: "Comfortaa Variable", "Comfortaa", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 
   --bg-shell: #0b0b0f;

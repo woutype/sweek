@@ -1,7 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource-variable/geologica";
+import "@fontsource-variable/unbounded";
 import "@fontsource-variable/manrope";
+import "@fontsource-variable/comfortaa";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";

@@ -105,9 +105,9 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
         </div>
       </div>
 
-      {/* Main lists grid */}
+      {/* Main lists grid — strictly symmetrical 2-column height */}
       <div
-        className={`grid grid-cols-2 gap-4 transition-opacity duration-200 ${
+        className={`grid grid-cols-2 gap-4 items-stretch transition-opacity duration-200 ${
           isGlobal ? "opacity-60" : "opacity-100"
         }`}
       >
@@ -119,7 +119,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
           <span className="px-2 font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             Домены и IP
           </span>
-          <div className="glass-card rounded-[32px] p-3 flex flex-col gap-2.5">
+          <div className="glass-card flex-1 rounded-[32px] p-3 flex flex-col gap-2.5 justify-between">
             <button
               type="button"
               onClick={() => setRuleDrawer("whitelist")}
@@ -133,9 +133,9 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
                   <ShieldIcon className="w-5 h-5 text-[var(--accent)]" />
                 </div>
                 <div className="text-left min-w-0">
-                  <div className="text-[14px] font-bold">Whitelist (напрямую)</div>
+                  <div className="text-[14px] font-bold truncate">Whitelist (напрямую)</div>
                   <div className="text-[12px] text-[var(--text-secondary)] truncate">
-                    В обход прокси через обычный трафик
+                    В обход прокси напрямую
                   </div>
                 </div>
               </div>
@@ -163,7 +163,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
                   <BanIcon className="w-5 h-5 text-[var(--danger)]" />
                 </div>
                 <div className="text-left min-w-0">
-                  <div className="text-[14px] font-bold">Blacklist (блокировка)</div>
+                  <div className="text-[14px] font-bold truncate">Blacklist (блокировка)</div>
                   <div className="text-[12px] text-[var(--text-secondary)] truncate">
                     Запросы к этим сайтам блокируются
                   </div>
@@ -190,7 +190,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
           <span className="px-2 font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
             Приложения и фильтры
           </span>
-          <div className="glass-card rounded-[32px] p-3 flex flex-col gap-2.5">
+          <div className="glass-card flex-1 rounded-[32px] p-3 flex flex-col gap-2.5 justify-between">
             <button
               type="button"
               onClick={() => setRuleDrawer("apps")}
@@ -204,9 +204,9 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
                   <RouteIcon className="w-5 h-5 text-[var(--success)]" />
                 </div>
                 <div className="text-left min-w-0">
-                  <div className="text-[14px] font-bold">Приложения (напрямую)</div>
+                  <div className="text-[14px] font-bold truncate">Приложения (напрямую)</div>
                   <div className="text-[12px] text-[var(--text-secondary)] truncate">
-                    Выбор из запущенных процессов или вручную
+                    Выбор из запущенных процессов
                   </div>
                 </div>
               </div>
@@ -221,11 +221,19 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
               </div>
             </button>
 
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[14px] font-semibold">Блокировать рекламу и трекеры</div>
-                <div className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
-                  Встроенный оффлайн-фильтр рекламных доменов
+            <div className="pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  style={{ backgroundColor: "var(--warn-soft)" }}
+                  className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
+                >
+                  <BanIcon className="w-5 h-5 text-[var(--warn)]" />
+                </div>
+                <div className="text-left min-w-0">
+                  <div className="text-[14px] font-bold truncate">Реклама и трекеры</div>
+                  <div className="text-[12px] text-[var(--text-secondary)] truncate">
+                    Оффлайн-фильтр рекламных доменов
+                  </div>
                 </div>
               </div>
               <ToggleSwitch

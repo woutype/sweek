@@ -150,7 +150,7 @@ export function Dashboard({
                       }`}
                     />
                   )}
-                  <span className="text-[11px] font-bold tracking-wider uppercase opacity-95">
+                  <span className="font-display text-[9.5px] font-semibold tracking-wider uppercase opacity-95">
                     {isConnected ? "Отключить" : isConnecting ? "Запуск" : "Подключить"}
                   </span>
                 </button>
@@ -387,7 +387,7 @@ export function Dashboard({
                   )}
                   <span
                     key={connectionState}
-                    className="text-[11.5px] font-bold tracking-widest uppercase opacity-95 animate-value-swap"
+                    className="font-display text-[10px] font-semibold tracking-wider uppercase opacity-95 animate-value-swap"
                   >
                     {isConnected ? "Отключить" : isConnecting ? "Запуск" : "Подключить"}
                   </span>
@@ -452,7 +452,7 @@ export function Dashboard({
                   </div>
                   {activeProxy ? (
                     <>
-                      <div className="text-[15.5px] font-bold truncate mt-0.5">
+                      <div className="font-display text-[14px] font-semibold truncate mt-0.5">
                         {activeProxy.name}
                       </div>
                       <div className="text-[12px] font-mono text-[var(--text-secondary)] truncate">
