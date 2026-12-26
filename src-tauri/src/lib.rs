@@ -772,9 +772,186 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HudPayload {
+    connected: bool,
+    title: String,
+    country: Option<String>,
+    latency_ms: Option<u64>,
+    speed_mbps: Option<f64>,
+    position: String,
+    preview: bool,
+    theme: String,
+}
+
+static HUD_ANIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const HUD_WIDTH: f64 = 440.0;
+const HUD_HEIGHT: f64 = 88.0;
+
+fn ensure_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("hud") {
+        let _ = win.set_ignore_cursor_events(true);
+        return Ok(win);
+    }
+
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        "hud",
+        tauri::WebviewUrl::App("index.html?hud=1".into()),
+    )
+    .title("Sweek HUD")
+    .inner_size(HUD_WIDTH, HUD_HEIGHT)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focusable(false)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("Не удалось создать HUD-окно: {e}"))?;
+
+    let _ = win.set_ignore_cursor_events(true);
+    Ok(win)
+}
+
+fn position_hud_window(app: &AppHandle, hud: &tauri::WebviewWindow, position: &str) {
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| hud.primary_monitor().ok().flatten());
+
+    let Some(mon) = monitor else {
+        return;
+    };
+    let scale = mon.scale_factor().max(1.0);
+    let mon_pos = mon.position();
+    let mon_size = mon.size();
+
+    let hud_w = (HUD_WIDTH * scale).round() as i32;
+    let hud_h = (HUD_HEIGHT * scale).round() as i32;
+    let margin_x = (16.0 * scale).round() as i32;
+    let margin_top = (16.0 * scale).round() as i32;
+    let margin_bottom = (52.0 * scale).round() as i32;
+
+    let left_x = mon_pos.x + margin_x;
+    let center_x = mon_pos.x + (mon_size.width as i32 - hud_w) / 2;
+    let right_x = mon_pos.x + mon_size.width as i32 - hud_w - margin_x;
+
+    let top_y = mon_pos.y + margin_top;
+    let bottom_y = mon_pos.y + mon_size.height as i32 - hud_h - margin_bottom;
+
+    let (x, y) = match position {
+        "top-left" => (left_x, top_y),
+        "top-center" => (center_x, top_y),
+        "bottom-left" => (left_x, bottom_y),
+        "bottom-center" => (center_x, bottom_y),
+        "bottom-right" => (right_x, bottom_y),
+        _ => (right_x, top_y), // "top-right"
+    };
+
+    let _ = hud.set_position(PhysicalPosition::new(x, y));
+}
+
+#[tauri::command]
+async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<(), String> {
+    let seq = HUD_ANIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let had_window = app.get_webview_window("hud").is_some();
+    let hud = ensure_hud_window(&app)?;
+
+    position_hud_window(&app, &hud, &payload.position);
+    let _ = hud.set_ignore_cursor_events(true);
+    let _ = hud.show();
+
+    // Give a freshly created webview a short beat to mount its React event listener
+    if !had_window {
+        tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+            return Ok(());
+        }
+    }
+
+    let _ = app.emit_to("hud", "hud-show", &payload);
+
+    if !payload.preview {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2700)).await;
+            if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                return;
+            }
+            let _ = app_clone.emit_to("hud", "hud-hide", ());
+            tokio::time::sleep(std::time::Duration::from_millis(380)).await;
+            if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+                return;
+            }
+            if let Some(win) = app_clone.get_webview_window("hud") {
+                let _ = win.hide();
+            }
+        });
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_hud_preview(app: AppHandle) -> Result<(), String> {
+    let seq = HUD_ANIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let _ = app.emit_to("hud", "hud-hide", ());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
+            return;
+        }
+        if let Some(win) = app_clone.get_webview_window("hud") {
+            let _ = win.hide();
+        }
+    });
+    Ok(())
+}
+
+fn apply_global_hotkey(app: &AppHandle, hotkey: Option<&str>) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+    if let Some(raw) = hotkey.map(str::trim).filter(|s| !s.is_empty()) {
+        manager
+            .register(raw)
+            .map_err(|e| format!("Не удалось назначить клавишу «{raw}»: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_global_hotkey(
+    hotkey: Option<String>,
+    app: AppHandle,
+    logs: State<LogState>,
+) -> Result<(), String> {
+    apply_global_hotkey(&app, hotkey.as_deref())?;
+    match hotkey.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) => logs.push(format!("[Hotkey] Назначена глобальная клавиша: {k}")),
+        None => logs.push("[Hotkey] Глобальная клавиша отключена".to_string()),
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let _ = app.emit("tray-toggle-connect", ());
+                    }
+                })
+                .build(),
+        )
         .manage(LogState::new())
         .manage(CoreManager::new())
         .manage(AutostartSyncState(Mutex::new(None)))
@@ -795,6 +972,11 @@ pub fn run() {
 
             // Restore saved window size, position, and maximized state
             restore_window_bounds(app.handle());
+
+            // Pre-create hidden HUD overlay window and register saved global hotkey if set
+            let _ = ensure_hud_window(app.handle());
+            let saved_hotkey = storage::load_app_data().settings.global_hotkey;
+            let _ = apply_global_hotkey(app.handle(), saved_hotkey.as_deref());
 
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "Включить VPN", true, None::<&str>)?;
@@ -846,7 +1028,7 @@ pub fn run() {
                                 };
 
                                 apply_tray_state_ui(&app_handle, "connecting");
-                                let test_res = proxy_test::test_socks5_proxy(&proxy).await;
+                                let test_res = proxy_test::test_proxy(&app_handle, &proxy).await;
                                 if !test_res.ok {
                                     apply_tray_state_ui(&app_handle, "disconnected");
                                     show_main_window(&app_handle);
@@ -906,28 +1088,33 @@ pub fn run() {
             let _ = tray_builder.build(app)?;
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
-                    persist_current_window_bounds(&ww, false);
-                }
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
             }
-            WindowEvent::CloseRequested { api, .. } => {
-                if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
-                    persist_current_window_bounds(&ww, true);
-                    // Alt+F4 / taskbar "Close" must respect "minimize to tray" just like
-                    // the title-bar button does. Explicit exit (tray "Quit", updater)
-                    // goes through app.exit() and does not reach this branch.
-                    if storage::load_app_data().settings.minimize_to_tray {
-                        api.prevent_close();
-                        if let Some(keep_alive) = window.app_handle().try_state::<KeepAliveInTray>() {
-                            keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
-                        }
-                        let _ = ww.hide();
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
+                        persist_current_window_bounds(&ww, false);
                     }
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(ww) = window.app_handle().get_webview_window(window.label()) {
+                        persist_current_window_bounds(&ww, true);
+                        // Alt+F4 / taskbar "Close" must respect "minimize to tray" just like
+                        // the title-bar button does. Explicit exit (tray "Quit", updater)
+                        // goes through app.exit() and does not reach this branch.
+                        if storage::load_app_data().settings.minimize_to_tray {
+                            api.prevent_close();
+                            if let Some(keep_alive) = window.app_handle().try_state::<KeepAliveInTray>() {
+                                keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            let _ = ww.hide();
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             load_state,
@@ -951,7 +1138,10 @@ pub fn run() {
             relaunch_as_admin,
             fetch_subscription,
             list_running_processes,
-            create_desktop_shortcut
+            create_desktop_shortcut,
+            show_hud_notification,
+            hide_hud_preview,
+            set_global_hotkey
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sweek");

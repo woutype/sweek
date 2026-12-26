@@ -323,3 +323,32 @@ export async function createDesktopShortcut(): Promise<string> {
   }
   return "Доступно в десктопном приложении Sweek";
 }
+
+export interface HudPayload {
+  connected: boolean;
+  title: string;
+  country?: string | null;
+  latencyMs?: number | null;
+  speedMbps?: number | null;
+  position: string;
+  preview: boolean;
+  theme: "dark" | "light";
+}
+
+export async function showHudNotification(payload: HudPayload): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("show_hud_notification", { payload });
+  }
+}
+
+export async function hideHudPreview(): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("hide_hud_preview");
+  }
+}
+
+export async function setGlobalHotkey(hotkey: string | null): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("set_global_hotkey", { hotkey });
+  }
+}

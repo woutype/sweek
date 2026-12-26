@@ -30,6 +30,7 @@ import {
   relaunchAsAdmin,
   saveAppData,
   setWindowCompactMode,
+  showHudNotification,
   startCore,
   stopCore,
   subscribeWindowState,
@@ -418,6 +419,50 @@ export function App() {
   useEffect(() => {
     syncLiveStatsConnection(connectionState);
   }, [connectionState]);
+
+  // Show floating HUD pill notification on real VPN connect / disconnect transitions
+  const prevHudConnRef = useRef<ConnectionState>("disconnected");
+  useEffect(() => {
+    const prev = prevHudConnRef.current;
+    prevHudConnRef.current = connectionState;
+    if (!loaded || !data.settings.hudEnabled) return;
+
+    const resolvedTheme: "dark" | "light" = document.documentElement.classList.contains("light")
+      ? "light"
+      : "dark";
+
+    if (connectionState === "connected" && prev !== "connected") {
+      const proxy = data.proxies.find((p) => p.id === data.activeProxyId);
+      void showHudNotification({
+        connected: true,
+        title: "Подключён",
+        country: proxy?.country || proxy?.name || null,
+        latencyMs: proxy?.latencyMs ?? null,
+        speedMbps: proxy?.speedMbps ?? null,
+        position: data.settings.hudPosition,
+        preview: false,
+        theme: resolvedTheme,
+      });
+    } else if (connectionState === "disconnected" && prev === "connected") {
+      void showHudNotification({
+        connected: false,
+        title: "Отключён",
+        country: null,
+        latencyMs: null,
+        speedMbps: null,
+        position: data.settings.hudPosition,
+        preview: false,
+        theme: resolvedTheme,
+      });
+    }
+  }, [
+    connectionState,
+    loaded,
+    data.settings.hudEnabled,
+    data.settings.hudPosition,
+    data.proxies,
+    data.activeProxyId,
+  ]);
 
   const activeProxy = useMemo(
     () => data.proxies.find((p) => p.id === data.activeProxyId) ?? null,

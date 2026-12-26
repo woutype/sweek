@@ -7,10 +7,12 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import "@fontsource/ibm-plex-mono/700.css";
 import App from "./App";
+import { HudOverlay } from "./components/HudOverlay";
 import "./index.css";
 
+const isHudWindow =
+  typeof window !== "undefined" && new URLSearchParams(window.location.search).get("hud") === "1";
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
+  <React.StrictMode>{isHudWindow ? <HudOverlay /> : <App />}</React.StrictMode>
 );

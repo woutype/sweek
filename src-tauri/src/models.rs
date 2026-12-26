@@ -45,6 +45,9 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     pub autostart: bool,
     pub always_admin: bool,
+    pub global_hotkey: Option<String>,
+    pub hud_enabled: bool,
+    pub hud_position: String,  // "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right"
     pub sidebar_expanded: bool,
     pub last_tab: String,      // "dashboard" | "proxies" | "requests" | "settings"
     pub whitelist: Vec<String>,
@@ -66,6 +69,9 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             autostart: false,
             always_admin: false,
+            global_hotkey: None,
+            hud_enabled: true,
+            hud_position: "top-right".to_string(),
             sidebar_expanded: false,
             last_tab: "dashboard".to_string(),
             whitelist: vec![

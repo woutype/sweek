@@ -4,6 +4,13 @@ export type DnsServer = "cloudflare" | "google" | "system";
 export type ThemeMode = "dark" | "light" | "system";
 export type TabId = "dashboard" | "proxies" | "requests" | "settings";
 export type ConnectionState = "disconnected" | "connecting" | "connected";
+export type HudPosition =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
 export type ProxyProtocol =
   | "socks5"
   | "http"
@@ -68,6 +75,9 @@ export interface AppSettings {
   minimizeToTray: boolean;
   autostart: boolean;
   alwaysAdmin: boolean;
+  globalHotkey: string | null;
+  hudEnabled: boolean;
+  hudPosition: HudPosition;
   sidebarExpanded: boolean;
   lastTab: TabId;
   whitelist: string[];
@@ -103,6 +113,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: true,
   autostart: false,
   alwaysAdmin: false,
+  globalHotkey: null,
+  hudEnabled: true,
+  hudPosition: "top-right",
   sidebarExpanded: false,
   lastTab: "dashboard",
   whitelist: ["localhost", "127.0.0.1", "*.local"],
