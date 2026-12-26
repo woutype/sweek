@@ -136,7 +136,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      always() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-linux.result == 'success' &&
+      needs.build-windows.result == 'success'
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -151,11 +155,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
-            all-artifacts/Sweek-Linux-x64.deb
-            all-artifacts/Sweek-Linux-x64-Portable.AppImage
-            all-artifacts/Sweek-Windows-x64-Setup.exe
-            all-artifacts/Sweek-Windows-x64-Portable.zip
-            all-artifacts/Sweek-macOS-arm64.dmg
-            all-artifacts/Sweek-macOS-arm64-Portable.zip
+            all-artifacts/Sweek-*
             all-artifacts/SHA256SUMS.txt
