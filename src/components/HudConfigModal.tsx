@@ -56,7 +56,6 @@ function PillSlider({
 
   return (
     <div
-      ref={trackRef}
       role="slider"
       tabIndex={0}
       aria-label={label}
@@ -88,35 +87,45 @@ function PillSlider({
           onChange(Math.min(max, value + step));
         }
       }}
-      style={{
-        backgroundColor: "var(--bg-shell)",
-        borderTop: "2px solid var(--border-top)",
-      }}
-      className={`relative h-[38px] w-full rounded-full overflow-hidden select-none cursor-ew-resize transition-transform duration-150 ${
-        dragging ? "scale-[0.99]" : "hover:brightness-105"
-      }`}
+      className="group flex flex-col gap-2 py-1 select-none cursor-ew-resize"
     >
-      {/* Smooth violet pill fill (no circular thumb) */}
-      <div
-        aria-hidden="true"
-        style={{
-          width: `${Math.max(pct, 4)}%`,
-          background:
-            "linear-gradient(90deg, rgba(139, 92, 246, 0.24) 0%, rgba(139, 92, 246, 0.56) 100%)",
-          borderRight: "2px solid var(--accent)",
-          transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
-        }}
-        className="pointer-events-none absolute inset-y-0 left-0 rounded-l-full"
-      />
-
-      {/* Label & tabular value directly inside the pill */}
-      <div className="relative z-10 h-full px-4 flex items-center justify-between gap-2 pointer-events-none">
-        <span className="text-[12.5px] font-semibold text-[var(--text-primary)]/90 truncate">
+      {/* Clean header row: label left, pill badge right */}
+      <div className="flex items-center justify-between gap-2 pointer-events-none">
+        <span className="text-[12.5px] font-semibold text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors truncate">
           {label}
         </span>
-        <span className="text-[12.5px] font-num font-bold text-[var(--text-primary)] shrink-0">
+        <span
+          style={{
+            backgroundColor: "var(--bg-card)",
+            borderTop: "2px solid var(--border-top)",
+          }}
+          className="px-2.5 py-0.5 rounded-full text-[11.5px] font-num font-bold text-[var(--text-primary)] shrink-0"
+        >
           {valueText}
         </span>
+      </div>
+
+      {/* Smooth rounded capsule track underneath (no circle thumb, no harsh line) */}
+      <div
+        ref={trackRef}
+        style={{
+          backgroundColor: "var(--bg-shell)",
+          borderTop: "1.5px solid var(--border-top)",
+        }}
+        className={`relative h-[9px] w-full rounded-full overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          dragging ? "scale-y-[1.28]" : "group-hover:scale-y-[1.18]"
+        }`}
+      >
+        <div
+          aria-hidden="true"
+          style={{
+            width: `${Math.max(pct, 5)}%`,
+            backgroundColor: "var(--accent)",
+            boxShadow: dragging ? "0 0 12px rgba(139, 92, 246, 0.55)" : "none",
+            transition: dragging ? "none" : "width 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+          className="pointer-events-none absolute inset-y-0 left-0 rounded-full"
+        />
       </div>
     </div>
   );
