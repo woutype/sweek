@@ -33,8 +33,6 @@ export function Proxies({
 }: ProxiesProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProxy, setEditingProxy] = useState<ProxyItem | null>(null);
-  // New key per opening: fresh form state every time, while the closing modal keeps
-  // its key so the exit animation can finish.
   const [modalSession, setModalSession] = useState(0);
 
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -105,7 +103,7 @@ export function Proxies({
           <button
             type="button"
             onClick={openAddModal}
-            className="btn-tactile flex items-center gap-2 px-5 py-2.5 rounded-full text-[13px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-white shadow-lg shadow-violet-600/25 cursor-pointer"
+            className="pill-primary h-[40px] flex items-center gap-2 px-5 text-[13.5px] font-semibold cursor-pointer"
           >
             <PlusIcon className="w-4 h-4" />
             Добавить
@@ -115,34 +113,46 @@ export function Proxies({
             type="button"
             disabled={proxies.length === 0 || anyTesting}
             onClick={onTestAll}
-            className="btn-tactile flex items-center gap-2 px-4 py-2.5 rounded-full text-[13px] font-semibold glass-card glass-card-interactive disabled:opacity-45 cursor-pointer"
+            className="pill-control h-[40px] flex items-center gap-2 px-4 text-[13.5px] font-semibold cursor-pointer"
           >
             {anyTesting ? (
-              <SpinnerIcon className="w-4 h-4 animate-orbit text-violet-400" />
+              <SpinnerIcon className="w-4 h-4 animate-orbit text-[var(--accent)]" />
             ) : (
-              <BoltIcon className="w-4 h-4 text-violet-400" />
+              <BoltIcon className="w-4 h-4 text-[var(--accent)]" />
             )}
             Проверить все
           </button>
         </div>
 
-        <span className="text-[12px] font-mono text-[var(--text-secondary)]">
+        <span
+          style={{
+            backgroundColor: "var(--bg-control)",
+            borderTop: "2px solid var(--border-top)",
+          }}
+          className="px-3.5 py-1.5 rounded-full text-[12px] font-num font-semibold text-[var(--text-secondary)]"
+        >
           Всего: {proxies.length}
         </span>
       </div>
 
-      {/* Empty state: entire big card is clickable + fully circular ('rounded-full') '+' button */}
+      {/* Empty state */}
       {proxies.length === 0 ? (
         <button
           type="button"
           onClick={openAddModal}
-          className="group glass-card glass-card-interactive animate-card-enter w-full rounded-[28px] p-11 flex flex-col items-center justify-center text-center gap-3 mt-4 cursor-pointer"
+          className="group glass-card glass-card-interactive animate-card-enter w-full rounded-[34px] p-11 flex flex-col items-center justify-center text-center gap-3 mt-4 cursor-pointer"
         >
-          <div className="w-16 h-16 rounded-full bg-[var(--accent-soft)] border border-[var(--border-accent)] flex items-center justify-center text-violet-400 mb-1 shadow-[0_0_24px_rgba(139,92,246,0.18)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110 group-hover:rotate-90 group-hover:bg-[var(--accent)] group-hover:text-white">
+          <div
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top-strong)",
+            }}
+            className="w-16 h-16 rounded-[24px] flex items-center justify-center text-[var(--accent)] mb-1 transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-translate-y-1 group-hover:-rotate-6 group-hover:bg-[var(--accent)] group-hover:text-white"
+          >
             <PlusIcon className="w-7 h-7" />
           </div>
-          <div className="text-[16px] font-bold">Нет добавленных прокси</div>
-          <p className="text-[13px] text-[var(--text-secondary)] max-w-[380px]">
+          <div className="font-display text-[16.5px] font-semibold">Нет добавленных прокси</div>
+          <p className="text-[13.5px] text-[var(--text-secondary)] max-w-[390px] leading-relaxed">
             Нажмите сюда, чтобы добавить SOCKS5 вручную или вставить строку формата{" "}
             <span className="font-mono text-[var(--text-primary)]">ip:port:user:pass</span>{" "}
             либо{" "}
@@ -160,13 +170,20 @@ export function Proxies({
               <div
                 key={proxy.id}
                 onClick={() => onSelectProxy(proxy.id)}
-                style={!isDeleting ? { animationDelay: `${Math.min(idx * 40, 240)}ms` } : undefined}
+                style={{
+                  ...(!isDeleting ? { animationDelay: `${Math.min(idx * 55, 320)}ms` } : {}),
+                  ...(isActive
+                    ? {
+                        backgroundColor: "var(--accent-soft)",
+                        boxShadow: "inset 0 0 0 1.5px var(--border-accent)",
+                        borderTop: "2px solid var(--border-accent)",
+                      }
+                    : {}),
+                }}
                 className={`${
                   isDeleting ? "animate-card-exit" : "animate-card-enter"
-                } relative rounded-[24px] px-4 py-3.5 transition-all cursor-pointer border ${
-                  isActive
-                    ? "bg-[var(--accent-soft)] border-[var(--border-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_10px_28px_rgba(139,92,246,0.16)]"
-                    : "glass-card glass-card-interactive"
+                } relative rounded-[28px] px-4 py-3.5 transition-all cursor-pointer ${
+                  isActive ? "" : "glass-card glass-card-interactive"
                 }`}
               >
                 {/* Row 1: Dot + Name + Clickable Ping */}
@@ -175,11 +192,11 @@ export function Proxies({
                     <span
                       className={`w-2.5 h-2.5 rounded-full shrink-0 transition-all duration-200 ${
                         isActive
-                          ? "bg-violet-400 scale-110 shadow-[0_0_10px_rgba(167,139,250,0.85)]"
-                          : "bg-zinc-600"
+                          ? "bg-[var(--accent)] scale-110 shadow-[0_0_10px_rgba(76,125,224,0.85)]"
+                          : "bg-[var(--text-secondary)]/45"
                       }`}
                     />
-                    <span className="text-[14px] font-bold truncate">{proxy.name}</span>
+                    <span className="text-[14.5px] font-bold truncate">{proxy.name}</span>
                   </div>
 
                   <button
@@ -193,13 +210,24 @@ export function Proxies({
                         ? `Ошибка: ${proxy.lastError} (нажмите для повтора)`
                         : "Проверить прокси и пинг"
                     }
-                    className={`btn-tactile flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-mono border cursor-pointer shrink-0 ${
+                    style={
                       proxy.lastError
-                        ? "bg-red-500/15 border-red-500/30 text-red-400"
+                        ? {
+                            backgroundColor: "var(--danger-soft)",
+                            color: "var(--danger)",
+                          }
                         : proxy.latencyMs != null
-                          ? "bg-emerald-500/15 border-emerald-500/25 text-emerald-400"
-                          : "bg-white/[0.06] border-[var(--border-glass)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
+                          ? {
+                              backgroundColor: "var(--success-soft)",
+                              color: "var(--success)",
+                            }
+                          : {
+                              backgroundColor: "var(--bg-control)",
+                              borderTop: "2px solid var(--border-top)",
+                              color: "var(--text-secondary)",
+                            }
+                    }
+                    className="btn-tactile flex items-center gap-1 px-3 py-1 rounded-full text-[11.5px] font-num font-bold cursor-pointer shrink-0"
                   >
                     {isTesting ? (
                       <SpinnerIcon className="w-3.5 h-3.5 animate-orbit" />
@@ -219,18 +247,27 @@ export function Proxies({
                 </div>
 
                 {/* Row 2: Protocol • host:port + Speed + Country + More menu */}
-                <div className="flex items-center justify-between gap-2 mt-2 pl-5">
-                  <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center justify-between gap-2 mt-2.5 pl-5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[12px] font-mono text-[var(--text-secondary)] truncate">
                       SOCKS5 • {proxy.host}:{proxy.port}
                     </span>
                     {proxy.speedMbps != null && !proxy.lastError && (
-                      <span className="text-[10.5px] font-mono px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-violet-300 shrink-0 animate-chip-pop">
+                      <span
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                        }}
+                        className="text-[10.5px] font-num font-bold px-2 py-0.5 rounded-full shrink-0 animate-chip-pop"
+                      >
                         {proxy.speedMbps.toFixed(1)} МБ/с
                       </span>
                     )}
                     {proxy.country && (
-                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[var(--text-secondary)] shrink-0 animate-chip-pop">
+                      <span
+                        style={{ backgroundColor: "var(--bg-control)" }}
+                        className="text-[10.5px] px-2 py-0.5 rounded-full text-[var(--text-secondary)] shrink-0 animate-chip-pop"
+                      >
                         {proxy.country}
                       </span>
                     )}
@@ -245,14 +282,14 @@ export function Proxies({
                       }}
                       aria-label="Действия"
                       title="Действия"
-                      className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control-active)] active:scale-90 transition-all cursor-pointer"
                     >
                       <MoreIcon className="w-4 h-4" />
                     </button>
 
                     {menuOpenId === proxy.id && (
                       <div
-                        className={`glass-sheet absolute right-0 top-8 z-30 w-36 rounded-2xl p-1.5 shadow-xl flex flex-col gap-0.5 ${
+                        className={`glass-sheet absolute right-0 top-8 z-30 w-36 rounded-[20px] p-1.5 flex flex-col gap-0.5 ${
                           menuClosingId === proxy.id ? "animate-menu-out" : "animate-menu-in"
                         }`}
                         onClick={(e) => e.stopPropagation()}
@@ -265,15 +302,15 @@ export function Proxies({
                             setModalSession((n) => n + 1);
                             setModalOpen(true);
                           }}
-                          className="flex items-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium hover:bg-white/10 active:scale-[0.97] transition-all cursor-pointer"
+                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold hover:bg-[var(--bg-control-active)] active:scale-[0.97] transition-all cursor-pointer"
                         >
-                          <EditIcon className="w-4 h-4 text-violet-400" />
+                          <EditIcon className="w-4 h-4 text-[var(--accent)]" />
                           Изменить
                         </button>
                         <button
                           type="button"
                           onClick={() => handleAnimatedDelete(proxy.id)}
-                          className="flex items-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium text-red-400 hover:bg-red-500/15 active:scale-[0.97] transition-all cursor-pointer"
+                          className="flex items-center gap-2 px-3 py-2 rounded-full text-[13px] font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] active:scale-[0.97] transition-all cursor-pointer"
                         >
                           <TrashIcon className="w-4 h-4" />
                           Удалить

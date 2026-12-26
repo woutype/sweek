@@ -17,97 +17,84 @@ export function GlassDropdown<T extends string>({
   options,
   onChange,
 }: GlassDropdownProps<T>) {
-  const [rendered, setRendered] = useState(false);
-  const [closing, setClosing] = useState(false);
+  const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const timerRef = useRef<number | null>(null);
 
   const closeMenu = useCallback(() => {
-    if (!rendered || closing) return;
-    setClosing(true);
-    if (timerRef.current) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      setRendered(false);
-      setClosing(false);
-    }, 140);
-  }, [rendered, closing]);
-
-  const toggleMenu = () => {
-    if (rendered && !closing) {
-      closeMenu();
-    } else {
-      if (timerRef.current) window.clearTimeout(timerRef.current);
-      setClosing(false);
-      setRendered(true);
-    }
-  };
+    setOpen(false);
+  }, []);
 
   useEffect(() => {
-    if (!rendered || closing) return;
+    if (!open) return;
     const handleOutside = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         closeMenu();
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeMenu();
+    };
     window.addEventListener("mousedown", handleOutside);
-    return () => window.removeEventListener("mousedown", handleOutside);
-  }, [rendered, closing, closeMenu]);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [open, closeMenu]);
 
   const current = options.find((o) => o.value === value) ?? options[0];
-  const isOpenVisual = rendered && !closing;
 
   return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        onClick={toggleMenu}
-        className={`btn-tactile flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium border cursor-pointer whitespace-nowrap ${
-          isOpenVisual
-            ? "bg-[var(--accent-soft)] border-[var(--border-accent)] text-[var(--text-primary)]"
-            : "bg-white/[0.06] border-[var(--border-glass)] hover:bg-white/[0.1] text-[var(--text-primary)]"
-        }`}
-      >
-        <span key={current?.value} className="animate-value-swap">
-          {current?.label}
-        </span>
-        <ChevronDownIcon
-          className={`w-3.5 h-3.5 text-[var(--text-secondary)] transition-transform duration-200 ${
-            isOpenVisual ? "rotate-180 text-violet-400" : ""
-          }`}
-        />
-      </button>
+    <div ref={rootRef} className={`custom-select ${open ? "is-open" : ""}`}>
+      {/* Invisible spacer reserves exact horizontal width so expanding never shifts layout */}
+      <div className="custom-select-spacer" aria-hidden="true">
+        <span>{current?.label}</span>
+        <ChevronDownIcon className="w-3.5 h-3.5 shrink-0" />
+      </div>
 
-      {rendered && (
-        <div
-          className={`glass-sheet absolute right-0 top-10 z-50 min-w-[180px] rounded-2xl p-1.5 shadow-2xl flex flex-col gap-0.5 ${
-            closing ? "animate-menu-out" : "animate-menu-in"
-          }`}
+      {/* Unified morphing pill shell that expands downward smoothly */}
+      <div className="custom-select-shell">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="custom-select-btn"
         >
-          {options.map((opt) => {
-            const selected = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => {
-                  onChange(opt.value);
-                  closeMenu();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium transition-all active:scale-[0.98] cursor-pointer whitespace-nowrap ${
-                  selected
-                    ? "bg-[var(--accent-soft)] text-violet-300"
-                    : "text-[var(--text-primary)] hover:bg-white/[0.08]"
-                }`}
-              >
-                <span>{opt.label}</span>
-                {selected && (
-                  <CheckIcon className="w-3.5 h-3.5 text-violet-400 shrink-0 animate-icon-pop" />
-                )}
-              </button>
-            );
-          })}
+          <span key={current?.value} className="animate-value-swap">
+            {current?.label}
+          </span>
+          <ChevronDownIcon
+            className={`w-3.5 h-3.5 shrink-0 transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              open ? "rotate-180 text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+            }`}
+          />
+        </button>
+
+        <div className="custom-select-body">
+          <div className="custom-select-menu">
+            <div className="custom-select-divider" />
+            {options.map((opt) => {
+              const selected = opt.value === value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    onChange(opt.value);
+                    closeMenu();
+                  }}
+                  className={`custom-select-option ${selected ? "is-selected" : ""}`}
+                >
+                  <span>{opt.label}</span>
+                  {selected && (
+                    <CheckIcon className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 animate-icon-pop" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

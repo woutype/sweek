@@ -24,7 +24,6 @@ const PAGE_SIZE = 150;
 
 function getRootDomain(host: string): string | null {
   const clean = host.trim().toLowerCase();
-  // Skip IPv4 / IPv6 addresses
   if (!clean || /^[\d.]+$/.test(clean) || clean.includes(":")) {
     return null;
   }
@@ -33,7 +32,6 @@ function getRootDomain(host: string): string | null {
   return parts.slice(-2).join(".");
 }
 
-/** Rule entries like "*.example.com" / ".example.com" mean the same as "example.com" (suffix match). */
 function normalizeRuleHost(raw: string): string {
   return raw
     .trim()
@@ -65,7 +63,6 @@ export function Requests({
   );
 
   const isConnected = connectionState === "connected";
-
   const inFlightRef = useRef(false);
 
   useEffect(() => {
@@ -152,7 +149,6 @@ export function Requests({
       if (!clean) return null;
       if (blacklistSet.has(clean)) return "blacklist";
       if (whitelistSet.has(clean)) return "whitelist";
-      // Check parent domain match
       for (const item of blacklistSet) {
         if (clean.endsWith(`.${item}`)) return "blacklist";
       }
@@ -178,7 +174,6 @@ export function Requests({
   }, [connections, search]);
 
   const addRule = (target: "whitelist" | "blacklist", closeModal: () => void) => {
-    // Same normalization as the rule lists in Settings (strips scheme, path, port).
     const parsed = parseRuleEntries(ruleInput)[0] ?? "";
     const clean = normalizeRuleHost(parsed);
     if (!clean) {
@@ -213,22 +208,22 @@ export function Requests({
   const rootSuggestion = selected ? getRootDomain(selected.host) : null;
 
   return (
-    <div className="h-full flex flex-col px-6 pb-5 pt-2 gap-3.5 overflow-hidden animate-tab-enter">
+    <div className="h-full flex flex-col px-6 pb-5 pt-1 gap-3.5 overflow-hidden animate-tab-enter">
       {/* Toolbar */}
-      <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center gap-3">
+      <div className="glass-card rounded-[28px] p-3.5 flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px]">
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Поиск по домену, IP, процессу..."
-            className="w-full px-3.5 py-2 pr-8 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[var(--border-accent)] transition-colors"
+            className="shlak-input w-full h-[38px] pl-4 pr-9 rounded-full text-[13.5px]"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors cursor-pointer"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               title="Очистить поиск"
               aria-label="Очистить поиск"
             >
@@ -238,7 +233,13 @@ export function Requests({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="px-2.5 py-1.5 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+          <span
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top)",
+            }}
+            className="h-[38px] px-3.5 rounded-full text-[12px] font-num font-bold text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap"
+          >
             {filteredConnections.length} активн.
           </span>
 
@@ -246,20 +247,27 @@ export function Requests({
             type="button"
             onClick={() => setAutoRefresh((v) => !v)}
             aria-pressed={autoRefresh}
-            className={`btn-tactile px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 border transition-colors whitespace-nowrap cursor-pointer ${
+            style={
               autoRefresh
-                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                : "bg-black/5 dark:bg-white/[0.06] border-black/10 dark:border-white/10 text-slate-600 dark:text-slate-300"
+                ? {
+                    backgroundColor: "var(--success-soft)",
+                    borderTop: "2px solid var(--success-border)",
+                    color: "var(--success)",
+                  }
+                : undefined
+            }
+            className={`h-[38px] px-3.5 rounded-full text-[12.5px] font-semibold flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              autoRefresh ? "btn-tactile" : "pill-control text-[var(--text-secondary)]"
             }`}
             title="Автообновление каждую секунду"
           >
             <span
               className={`w-2 h-2 rounded-full ${
                 autoRefresh && isConnected
-                  ? "bg-emerald-500 animate-pulse"
+                  ? "bg-[var(--success)] animate-pulse"
                   : autoRefresh
-                    ? "bg-emerald-500/50"
-                    : "bg-slate-400"
+                    ? "bg-[var(--success)]/55"
+                    : "bg-[var(--text-secondary)]/60"
               }`}
             />
             Авто
@@ -269,7 +277,7 @@ export function Requests({
             type="button"
             onClick={handleManualRefresh}
             disabled={!isConnected || loading}
-            className="btn-tactile cursor-pointer disabled:cursor-default px-3 py-2 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200 disabled:opacity-40 whitespace-nowrap"
+            className="pill-control h-[38px] px-3.5 text-[12.5px] font-semibold whitespace-nowrap cursor-pointer"
           >
             {loading ? "Обновл..." : "Обновить"}
           </button>
@@ -278,7 +286,12 @@ export function Requests({
             type="button"
             onClick={handleCloseAll}
             disabled={!isConnected || connections.length === 0}
-            className="btn-tactile cursor-pointer disabled:cursor-default px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+            style={{
+              backgroundColor: "var(--danger-soft)",
+              borderTop: "2px solid var(--danger-border-top)",
+              color: "var(--danger)",
+            }}
+            className="btn-tactile h-[38px] px-3.5 rounded-full text-[12.5px] font-semibold flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
             title="Закрыть все активные соединения"
           >
             <TrashIcon className="w-3.5 h-3.5" />
@@ -289,63 +302,88 @@ export function Requests({
 
       {/* Mode info banner if global */}
       {settings.routingMode === "global" && (
-        <div className="glass-card rounded-2xl px-4 py-2.5 border border-amber-500/25 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
+        <div
+          style={{
+            backgroundColor: "var(--warn-soft)",
+            borderTop: "2px solid var(--warn-border)",
+            color: "var(--warn)",
+          }}
+          className="rounded-full px-5 py-2.5 text-[12.5px] font-medium flex items-center justify-between gap-3 animate-chip-pop"
+        >
           <span>
-            Сейчас выбран режим <strong>Глобальный (Global)</strong>. Белый и чёрный списки применяются только в режиме <strong>По правилам (Rule)</strong>.
+            Сейчас выбран режим <strong>Глобальный (Global)</strong>. Белый и чёрный списки
+            применяются только в режиме <strong>По правилам (Rule)</strong>.
           </span>
         </div>
       )}
 
       {/* Connections list */}
       {!isConnected ? (
-        <div className="glass-card rounded-2xl p-10 text-center space-y-2.5 animate-card-enter">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-violet-400 flex items-center justify-center mx-auto">
+        <div className="glass-card rounded-[32px] p-11 text-center space-y-2.5 animate-card-enter">
+          <div
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top-strong)",
+            }}
+            className="w-14 h-14 rounded-[22px] text-[var(--accent)] flex items-center justify-center mx-auto mb-1"
+          >
             <RequestsIcon className="w-6 h-6" />
           </div>
-          <p className="text-sm font-semibold text-slate-800 dark:text-white">
+          <p className="font-display text-[15.5px] font-semibold text-[var(--text-primary)]">
             Прокси не подключён
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-            Подключитесь к прокси на главной вкладке, чтобы видеть все проходящие запросы и добавлять домены в белый или чёрный список.
+          <p className="text-[13px] text-[var(--text-secondary)] max-w-sm mx-auto leading-relaxed">
+            Подключитесь к прокси на главной вкладке, чтобы видеть все проходящие запросы и
+            добавлять домены в белый или чёрный список.
           </p>
         </div>
       ) : filteredConnections.length === 0 ? (
-        <div className="glass-card rounded-2xl p-10 text-center space-y-2.5 animate-card-enter">
-          <div className="w-12 h-12 rounded-2xl bg-slate-500/10 text-slate-400 flex items-center justify-center mx-auto">
+        <div className="glass-card rounded-[32px] p-11 text-center space-y-2.5 animate-card-enter">
+          <div
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top-strong)",
+            }}
+            className="w-14 h-14 rounded-[22px] text-[var(--text-secondary)] flex items-center justify-center mx-auto mb-1"
+          >
             <RadarIcon className="w-6 h-6" />
           </div>
-          <p className="text-sm font-semibold text-slate-800 dark:text-white">
+          <p className="font-display text-[15.5px] font-semibold text-[var(--text-primary)]">
             {search ? "Ничего не найдено" : "Нет активных соединений"}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+          <p className="text-[13px] text-[var(--text-secondary)] max-w-sm mx-auto leading-relaxed">
             {search
               ? "Попробуйте изменить поисковый запрос."
               : "Откройте любой сайт или приложение — активные соединения появятся здесь автоматически."}
           </p>
         </div>
       ) : (
-        <div className="glass-card rounded-2xl overflow-hidden flex-1 min-h-0 flex flex-col animate-card-enter">
+        <div className="glass-card rounded-[30px] overflow-hidden flex-1 min-h-0 flex flex-col animate-card-enter">
           {/* Header row + status legend */}
-          <div className="grid grid-cols-12 gap-2 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-black/5 dark:border-white/[0.06] shrink-0 items-center">
+          <div className="grid grid-cols-12 gap-2 px-5 py-3 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] border-b border-[var(--border-glass)] shrink-0 items-center">
             <div className="col-span-4">Хост / Домен</div>
             <div className="col-span-2">Сеть</div>
             <div className="col-span-3 flex items-center gap-2">
               <span>Статус</span>
               <span className="inline-flex items-center gap-1.5 normal-case tracking-normal font-normal text-[10px]">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Через прокси" />
-                <span className="w-1.5 h-1.5 rounded-full bg-slate-500 dark:bg-white" title="Без прокси (напрямую)" />
-                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" title="Заблокирован (чёрный список)" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)]" title="Через прокси" />
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--text-primary)]"
+                  title="Без прокси (напрямую)"
+                />
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--danger)]"
+                  title="Заблокирован (чёрный список)"
+                />
               </span>
             </div>
             <div className="col-span-3 text-right">Трафик</div>
           </div>
 
-          <div className="divide-y divide-black/5 dark:divide-white/[0.05] flex-1 min-h-0 overflow-y-auto">
+          <div className="divide-y divide-[var(--border-glass)] flex-1 min-h-0 overflow-y-auto">
             {filteredConnections.slice(0, visibleLimit).map((conn) => {
               const ruleStatus = getHostRuleStatus(conn.host);
               const chainLower = (conn.chains[0] || "").toLowerCase();
-              // The real outbound reported by sing-box wins; lists are only a fallback and
-              // only matter in Rule mode (Global mode ignores them).
               const listStatus = settings.routingMode === "rule" ? ruleStatus : null;
               const isBlocked =
                 chainLower === "block" ||
@@ -358,22 +396,28 @@ export function Requests({
               const statusMeta = isBlocked
                 ? {
                     label: "Заблокирован",
-                    pillClass:
-                      "bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-400",
-                    dotClass: "bg-rose-500",
+                    style: {
+                      backgroundColor: "var(--danger-soft)",
+                      color: "var(--danger)",
+                    },
+                    dotClass: "bg-[var(--danger)]",
                   }
                 : isDirect
                   ? {
                       label: "Напрямую",
-                      pillClass:
-                        "bg-white/85 dark:bg-white/15 border border-slate-300/80 dark:border-white/25 text-slate-800 dark:text-white",
-                      dotClass: "bg-slate-600 dark:bg-white",
+                      style: {
+                        backgroundColor: "var(--bg-control-active)",
+                        color: "var(--text-primary)",
+                      },
+                      dotClass: "bg-[var(--text-primary)]",
                     }
                   : {
                       label: "Через прокси",
-                      pillClass:
-                        "bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400",
-                      dotClass: "bg-emerald-500",
+                      style: {
+                        backgroundColor: "var(--success-soft)",
+                        color: "var(--success)",
+                      },
+                      dotClass: "bg-[var(--success)]",
                     };
 
               return (
@@ -381,22 +425,26 @@ export function Requests({
                   key={conn.id}
                   type="button"
                   onClick={() => openRuleModal(conn)}
-                  className="w-full text-left grid grid-cols-12 gap-2 items-center px-4 py-2.5 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] transition-colors group cursor-pointer"
+                  className="w-full text-left grid grid-cols-12 gap-2 items-center px-5 py-2.5 hover:bg-[var(--bg-control)] transition-colors group cursor-pointer"
                 >
                   {/* Host + process */}
                   <div className="col-span-4 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
+                      <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
                         {conn.host}
                       </span>
                       {conn.port && (
-                        <span className="text-xs text-slate-400 dark:text-slate-500 shrink-0">
+                        <span className="text-[12px] font-num text-[var(--text-secondary)] shrink-0">
                           :{conn.port}
                         </span>
                       )}
                       {ruleStatus === "whitelist" && (
                         <span
-                          className="shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/80 dark:bg-white/15 border border-black/10 dark:border-white/25 text-slate-700 dark:text-white"
+                          style={{
+                            backgroundColor: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }}
+                          className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold"
                           title="В белом списке"
                         >
                           White
@@ -404,7 +452,11 @@ export function Requests({
                       )}
                       {ruleStatus === "blacklist" && (
                         <span
-                          className="shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                          style={{
+                            backgroundColor: "var(--danger-soft)",
+                            color: "var(--danger)",
+                          }}
+                          className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold"
                           title="В чёрном списке"
                         >
                           Black
@@ -412,7 +464,7 @@ export function Requests({
                       )}
                     </div>
                     {conn.process && (
-                      <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                      <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
                         {conn.process}
                       </div>
                     )}
@@ -420,11 +472,14 @@ export function Requests({
 
                   {/* Network + Inbound */}
                   <div className="col-span-2 flex items-center gap-1.5 min-w-0">
-                    <span className="px-1.5 py-0.5 rounded-md text-[11px] font-medium uppercase bg-black/5 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300">
+                    <span
+                      style={{ backgroundColor: "var(--bg-control)" }}
+                      className="px-2 py-0.5 rounded-full text-[10.5px] font-num font-bold uppercase text-[var(--text-secondary)]"
+                    >
                       {conn.network || "tcp"}
                     </span>
                     {conn.inboundType && (
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                      <span className="text-[11px] text-[var(--text-secondary)] truncate">
                         {conn.inboundType}
                       </span>
                     )}
@@ -433,7 +488,8 @@ export function Requests({
                   {/* 3-color status */}
                   <div className="col-span-3 min-w-0">
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${statusMeta.pillClass}`}
+                      style={statusMeta.style}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-semibold whitespace-nowrap"
                     >
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
                       <span>{statusMeta.label}</span>
@@ -441,20 +497,20 @@ export function Requests({
                   </div>
 
                   {/* Upload / Download */}
-                  <div className="col-span-3 text-right text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    <span className="text-sky-500">↑</span> {formatBytes(conn.upload)}
-                    <span className="mx-1 text-slate-300 dark:text-slate-600">/</span>
-                    <span className="text-emerald-500">↓</span> {formatBytes(conn.download)}
+                  <div className="col-span-3 text-right text-[11.5px] font-num font-semibold text-[var(--text-secondary)] whitespace-nowrap">
+                    <span className="text-[var(--accent)]">↑</span> {formatBytes(conn.upload)}
+                    <span className="mx-1 opacity-40">/</span>
+                    <span className="text-[var(--success)]">↓</span> {formatBytes(conn.download)}
                   </div>
                 </button>
               );
             })}
             {filteredConnections.length > visibleLimit && (
-              <div className="px-4 py-3 flex items-center justify-center">
+              <div className="px-4 py-3.5 flex items-center justify-center">
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((v) => v + PAGE_SIZE)}
-                  className="btn-tactile px-4 py-1.5 rounded-xl text-xs font-medium bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-600 dark:text-slate-300 cursor-pointer"
+                  className="pill-control h-[34px] px-4 text-[12.5px] font-semibold cursor-pointer"
                 >
                   Показать ещё ({filteredConnections.length - visibleLimit} скрыто)
                 </button>
@@ -472,13 +528,13 @@ export function Requests({
       >
         {(requestClose) =>
           selected && (
-            <div className="p-5 space-y-4">
+            <div className="p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white truncate">
+                  <h3 className="font-display text-[15.5px] font-semibold text-[var(--text-primary)] truncate">
                     Правило для запроса
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  <p className="text-[12.5px] text-[var(--text-secondary)] mt-1 truncate">
                     {selected.host}
                     {selected.port ? `:${selected.port}` : ""}
                     {selected.process ? ` · ${selected.process}` : ""}
@@ -489,7 +545,7 @@ export function Requests({
                   onClick={requestClose}
                   aria-label="Закрыть"
                   title="Закрыть"
-                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
                 >
                   <CloseIcon className="w-4 h-4" />
                 </button>
@@ -497,21 +553,45 @@ export function Requests({
 
               {/* Quick metadata */}
               <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="rounded-xl bg-black/[0.04] dark:bg-white/[0.05] px-3 py-2">
-                  <div className="text-[10px] text-slate-400 uppercase">Сеть</div>
-                  <div className="font-medium text-slate-700 dark:text-slate-200 uppercase mt-0.5">
+                <div
+                  style={{
+                    backgroundColor: "var(--bg-control)",
+                    borderTop: "2px solid var(--border-top)",
+                  }}
+                  className="rounded-[20px] px-3 py-2.5"
+                >
+                  <div className="text-[10px] text-[var(--text-secondary)] uppercase font-bold">
+                    Сеть
+                  </div>
+                  <div className="font-semibold text-[var(--text-primary)] uppercase mt-0.5">
                     {selected.network || "tcp"} · {selected.inboundType || "—"}
                   </div>
                 </div>
-                <div className="rounded-xl bg-black/[0.04] dark:bg-white/[0.05] px-3 py-2">
-                  <div className="text-[10px] text-slate-400 uppercase">Маршрут</div>
-                  <div className="font-medium text-slate-700 dark:text-slate-200 truncate mt-0.5">
+                <div
+                  style={{
+                    backgroundColor: "var(--bg-control)",
+                    borderTop: "2px solid var(--border-top)",
+                  }}
+                  className="rounded-[20px] px-3 py-2.5"
+                >
+                  <div className="text-[10px] text-[var(--text-secondary)] uppercase font-bold">
+                    Маршрут
+                  </div>
+                  <div className="font-semibold text-[var(--text-primary)] truncate mt-0.5">
                     {selected.chains.join(" → ") || "—"}
                   </div>
                 </div>
-                <div className="rounded-xl bg-black/[0.04] dark:bg-white/[0.05] px-3 py-2">
-                  <div className="text-[10px] text-slate-400 uppercase">Трафик</div>
-                  <div className="font-medium text-slate-700 dark:text-slate-200 truncate mt-0.5">
+                <div
+                  style={{
+                    backgroundColor: "var(--bg-control)",
+                    borderTop: "2px solid var(--border-top)",
+                  }}
+                  className="rounded-[20px] px-3 py-2.5"
+                >
+                  <div className="text-[10px] text-[var(--text-secondary)] uppercase font-bold">
+                    Трафик
+                  </div>
+                  <div className="font-num font-bold text-[var(--text-primary)] truncate mt-0.5">
                     {formatBytes(selected.upload + selected.download)}
                   </div>
                 </div>
@@ -519,38 +599,48 @@ export function Requests({
 
               {/* Editable domain / IP */}
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                <label className="block text-[12px] font-semibold text-[var(--text-secondary)] ml-2">
                   Домен или IP-адрес для списка
                 </label>
                 <input
                   type="text"
                   value={ruleInput}
                   onChange={(e) => setRuleInput(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl text-sm bg-black/5 dark:bg-white/[0.06] border border-black/10 dark:border-white/10 text-slate-900 dark:text-white focus:outline-none focus:border-[var(--border-accent)] transition-colors"
+                  className="shlak-input w-full h-[42px] px-4 rounded-full text-[13.5px] font-mono"
                   placeholder="example.com"
                 />
                 {rootSuggestion && rootSuggestion !== selected.host.toLowerCase() && (
-                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                    <span className="text-[11px] text-slate-400">Быстрый выбор:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5 pl-1">
+                    <span className="text-[11.5px] text-[var(--text-secondary)]">
+                      Быстрый выбор:
+                    </span>
                     <button
                       type="button"
                       onClick={() => setRuleInput(selected.host)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                      style={
                         ruleInput.toLowerCase() === selected.host.toLowerCase()
-                          ? "bg-[var(--accent)] text-white"
-                          : "bg-black/5 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/15"
-                      }`}
+                          ? { backgroundColor: "var(--accent)", color: "#ffffff" }
+                          : {
+                              backgroundColor: "var(--bg-control)",
+                              color: "var(--text-secondary)",
+                            }
+                      }
+                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer"
                     >
                       {selected.host}
                     </button>
                     <button
                       type="button"
                       onClick={() => setRuleInput(rootSuggestion)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                      style={
                         ruleInput.toLowerCase() === rootSuggestion
-                          ? "bg-[var(--accent)] text-white"
-                          : "bg-black/5 dark:bg-white/[0.07] text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/15"
-                      }`}
+                          ? { backgroundColor: "var(--accent)", color: "#ffffff" }
+                          : {
+                              backgroundColor: "var(--bg-control)",
+                              color: "var(--text-secondary)",
+                            }
+                      }
+                      className="px-3 py-1 rounded-full text-[11.5px] font-semibold transition-colors cursor-pointer"
                     >
                       *.{rootSuggestion}
                     </button>
@@ -563,7 +653,12 @@ export function Requests({
                 <button
                   type="button"
                   onClick={() => addRule("whitelist", requestClose)}
-                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-2 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--success-soft)",
+                    borderTop: "2px solid var(--success-border)",
+                    color: "var(--success)",
+                  }}
+                  className="btn-tactile h-[42px] px-3.5 rounded-full text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ShieldIcon className="w-4 h-4" />
                   <span>В белый список</span>
@@ -571,44 +666,50 @@ export function Requests({
                 <button
                   type="button"
                   onClick={() => addRule("blacklist", requestClose)}
-                  className="btn-tactile px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center gap-2 cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--danger-soft)",
+                    borderTop: "2px solid var(--danger-border-top)",
+                    color: "var(--danger)",
+                  }}
+                  className="btn-tactile h-[42px] px-3.5 rounded-full text-[13px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <BanIcon className="w-4 h-4" />
                   <span>В чёрный список</span>
                 </button>
               </div>
 
-              {selected.process && (() => {
-                const procName = getProcessBasename(selected.process);
-                const alreadyBypassed = settings.bypassApps.some(
-                  (a) => a.trim().toLowerCase() === procName.toLowerCase()
-                );
-                return (
-                  <button
-                    type="button"
-                    disabled={alreadyBypassed}
-                    onClick={() => {
-                      onUpdateSettings((prev) => ({
-                        ...prev,
-                        bypassApps: prev.bypassApps.includes(procName)
-                          ? prev.bypassApps
-                          : [procName, ...prev.bypassApps],
-                      }));
-                      onShowToast(`Приложение напрямую: ${procName}`, "success");
-                      requestClose();
-                    }}
-                    className="btn-tactile w-full px-3.5 py-2 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/[0.06] hover:bg-black/10 dark:hover:bg-white/10 border border-black/10 dark:border-white/10 text-slate-700 dark:text-slate-200 disabled:opacity-50 cursor-pointer truncate"
-                  >
-                    {alreadyBypassed
-                      ? `Приложение «${procName}» уже идёт напрямую`
-                      : `Пускать приложение напрямую (${procName})`}
-                  </button>
-                );
-              })()}
+              {selected.process &&
+                (() => {
+                  const procName = getProcessBasename(selected.process);
+                  const alreadyBypassed = settings.bypassApps.some(
+                    (a) => a.trim().toLowerCase() === procName.toLowerCase()
+                  );
+                  return (
+                    <button
+                      type="button"
+                      disabled={alreadyBypassed}
+                      onClick={() => {
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          bypassApps: prev.bypassApps.includes(procName)
+                            ? prev.bypassApps
+                            : [procName, ...prev.bypassApps],
+                        }));
+                        onShowToast(`Приложение напрямую: ${procName}`, "success");
+                        requestClose();
+                      }}
+                      className="pill-control w-full h-[40px] px-4 text-[13px] font-semibold cursor-pointer truncate"
+                    >
+                      {alreadyBypassed
+                        ? `Приложение «${procName}» уже идёт напрямую`
+                        : `Пускать приложение напрямую (${procName})`}
+                    </button>
+                  );
+                })()}
 
               {getHostRuleStatus(ruleInput) && (
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <CheckIcon className="w-3.5 h-3.5 text-emerald-500" />
+                <div className="flex items-center justify-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+                  <CheckIcon className="w-3.5 h-3.5 text-[var(--success)]" />
                   <span>
                     Уже в{" "}
                     {getHostRuleStatus(ruleInput) === "whitelist"

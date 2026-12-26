@@ -47,17 +47,25 @@ function ToggleSwitch({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`group relative w-12 h-7 rounded-full border transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0 ${
+      style={
         checked
-          ? "bg-[var(--accent)] border-violet-400/50 shadow-[0_0_12px_rgba(139,92,246,0.35)]"
-          : "bg-white/[0.08] border-[var(--border-glass)] hover:bg-white/[0.12]"
-      }`}
+          ? {
+              backgroundColor: "var(--accent)",
+              borderTop: "2px solid rgba(255,255,255,0.22)",
+              boxShadow: "0 4px 14px rgba(76, 125, 224, 0.32)",
+            }
+          : {
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top)",
+            }
+      }
+      className="group relative w-12 h-7 rounded-full transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0"
     >
       <span
-        className={`block h-5 rounded-full bg-white shadow-md transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] w-5 group-active:w-6 ${
+        className={`block h-5 rounded-full bg-white shadow-md transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] w-5 group-active:w-6 ${
           checked
-            ? "translate-x-[22px] group-active:translate-x-[18px]"
-            : "translate-x-[3px]"
+            ? "translate-x-[23px] group-active:translate-x-[19px]"
+            : "translate-x-[4px]"
         }`}
       />
     </button>
@@ -84,7 +92,6 @@ export function Settings({
   const logsScrollRef = useRef<HTMLDivElement | null>(null);
   const [leakClosing, setLeakClosing] = useState(false);
 
-  // Newest log lines are at the bottom: show them right away when the modal opens.
   useEffect(() => {
     if (!logsOpen) return;
     const frame = window.requestAnimationFrame(() => {
@@ -161,39 +168,45 @@ export function Settings({
         {/* Left Column: Traffic Rules + Diagnostics */}
         <div className="flex flex-col gap-4">
           <section
-            className="flex flex-col gap-2 animate-card-enter"
+            className="flex flex-col gap-2.5 animate-card-enter"
             style={{ animationDelay: "0ms" }}
           >
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between px-2">
+              <span className="font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 Правила трафика
               </span>
               {settings.routingMode === "global" && (
-                <span className="text-[11px] font-medium text-amber-400 animate-chip-pop">
+                <span className="text-[11.5px] font-semibold text-[var(--warn)] animate-chip-pop">
                   Выкл. в Global
                 </span>
               )}
             </div>
 
-            <div className="glass-card rounded-[26px] overflow-hidden divide-y divide-[var(--border-glass)]">
+            <div className="glass-card rounded-[32px] p-2.5 flex flex-col gap-2">
               <button
                 type="button"
                 onClick={() => setRuleDrawer("whitelist")}
-                className="group w-full px-4 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.05] active:scale-[0.99] transition-all cursor-pointer"
+                className="group pill-row w-full px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-[var(--accent-soft)] flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                    <ShieldIcon className="w-5 h-5 text-violet-400" />
+                  <div
+                    style={{ backgroundColor: "var(--accent-soft)" }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105"
+                  >
+                    <ShieldIcon className="w-5 h-5 text-[var(--accent)]" />
                   </div>
                   <div className="text-left min-w-0">
-                    <div className="text-[13.5px] font-semibold">Whitelist (напрямую)</div>
-                    <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                    <div className="text-[14px] font-bold">Whitelist (напрямую)</div>
+                    <div className="text-[12px] text-[var(--text-secondary)] truncate">
                       В обход прокси через обычный трафик
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
-                  <span className="text-[12px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.06]">
+                  <span
+                    style={{ backgroundColor: "var(--bg-card)" }}
+                    className="text-[12px] font-num font-bold px-2.5 py-0.5 rounded-full"
+                  >
                     {settings.whitelist.length}
                   </span>
                   <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
@@ -203,21 +216,27 @@ export function Settings({
               <button
                 type="button"
                 onClick={() => setRuleDrawer("blacklist")}
-                className="group w-full px-4 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.05] active:scale-[0.99] transition-all cursor-pointer"
+                className="group pill-row w-full px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-red-500/15 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                    <BanIcon className="w-5 h-5 text-red-400" />
+                  <div
+                    style={{ backgroundColor: "var(--danger-soft)" }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105"
+                  >
+                    <BanIcon className="w-5 h-5 text-[var(--danger)]" />
                   </div>
                   <div className="text-left min-w-0">
-                    <div className="text-[13.5px] font-semibold">Blacklist (блокировка)</div>
-                    <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                    <div className="text-[14px] font-bold">Blacklist (блокировка)</div>
+                    <div className="text-[12px] text-[var(--text-secondary)] truncate">
                       Запросы к этим сайтам блокируются
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
-                  <span className="text-[12px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.06]">
+                  <span
+                    style={{ backgroundColor: "var(--bg-card)" }}
+                    className="text-[12px] font-num font-bold px-2.5 py-0.5 rounded-full"
+                  >
                     {settings.blacklist.length}
                   </span>
                   <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
@@ -227,21 +246,27 @@ export function Settings({
               <button
                 type="button"
                 onClick={() => setRuleDrawer("apps")}
-                className="group w-full px-4 py-4 flex items-center justify-between gap-3 hover:bg-white/[0.05] active:scale-[0.99] transition-all cursor-pointer"
+                className="group pill-row w-full px-3.5 py-3 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                    <RouteIcon className="w-5 h-5 text-emerald-400" />
+                  <div
+                    style={{ backgroundColor: "var(--success-soft)" }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105"
+                  >
+                    <RouteIcon className="w-5 h-5 text-[var(--success)]" />
                   </div>
                   <div className="text-left min-w-0">
-                    <div className="text-[13.5px] font-semibold">Приложения (напрямую)</div>
-                    <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                    <div className="text-[14px] font-bold">Приложения (напрямую)</div>
+                    <div className="text-[12px] text-[var(--text-secondary)] truncate">
                       Исключения по процессу (Discord.exe и др.)
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 text-[var(--text-secondary)] shrink-0">
-                  <span className="text-[12px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.06]">
+                  <span
+                    style={{ backgroundColor: "var(--bg-card)" }}
+                    className="text-[12px] font-num font-bold px-2.5 py-0.5 rounded-full"
+                  >
                     {settings.bypassApps.length}
                   </span>
                   <ChevronRightIcon className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-0.5" />
@@ -252,10 +277,10 @@ export function Settings({
 
           {/* Diagnostics */}
           <section
-            className="flex flex-col gap-2 animate-card-enter"
-            style={{ animationDelay: "70ms" }}
+            className="flex flex-col gap-2.5 animate-card-enter"
+            style={{ animationDelay: "90ms" }}
           >
-            <span className="px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span className="px-2 font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               Диагностика
             </span>
 
@@ -263,9 +288,9 @@ export function Settings({
               <button
                 type="button"
                 onClick={() => void handleOpenLogs()}
-                className="glass-card glass-card-interactive rounded-2xl py-3.5 px-4 flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer whitespace-nowrap"
+                className="pill-control h-[44px] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold cursor-pointer whitespace-nowrap"
               >
-                <LogsIcon className="w-4 h-4 text-violet-400 shrink-0" />
+                <LogsIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
                 Логи ядра
               </button>
 
@@ -273,12 +298,12 @@ export function Settings({
                 type="button"
                 disabled={checkingLeak}
                 onClick={() => void handleLeakTest()}
-                className="glass-card glass-card-interactive rounded-2xl py-3.5 px-4 flex items-center justify-center gap-2 text-[13px] font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="pill-control h-[44px] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold cursor-pointer whitespace-nowrap"
               >
                 {checkingLeak ? (
-                  <SpinnerIcon className="w-4 h-4 animate-orbit text-violet-400 shrink-0" />
+                  <SpinnerIcon className="w-4 h-4 animate-orbit text-[var(--accent)] shrink-0" />
                 ) : (
-                  <RadarIcon className="w-4 h-4 text-violet-400 shrink-0" />
+                  <RadarIcon className="w-4 h-4 text-[var(--accent)] shrink-0" />
                 )}
                 Тест утечек
               </button>
@@ -286,11 +311,20 @@ export function Settings({
 
             {leakResult && (
               <div
-                className={`glass-card rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center justify-between gap-2 text-[12px] font-mono ${
+                style={
                   leakResult.ok
-                    ? "text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
-                    : "text-red-600 dark:text-red-300 border-red-500/30"
-                } ${
+                    ? {
+                        backgroundColor: "var(--success-soft)",
+                        borderTop: "2px solid var(--success-border)",
+                        color: "var(--success)",
+                      }
+                    : {
+                        backgroundColor: "var(--danger-soft)",
+                        borderTop: "2px solid var(--danger-border-top)",
+                        color: "var(--danger)",
+                      }
+                }
+                className={`rounded-full pl-4 pr-2.5 py-2.5 flex items-center justify-between gap-2 text-[12px] font-mono ${
                   leakClosing ? "animate-chip-out" : "animate-chip-pop"
                 }`}
               >
@@ -302,7 +336,7 @@ export function Settings({
                   onClick={dismissLeakResult}
                   aria-label="Скрыть результат"
                   title="Скрыть"
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                  className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/15 active:scale-90 transition-all cursor-pointer shrink-0"
                 >
                   <CloseIcon className="w-3.5 h-3.5" />
                 </button>
@@ -310,20 +344,20 @@ export function Settings({
             )}
 
             {updateProgress && (
-              <div className="glass-card rounded-2xl p-3.5 space-y-2.5 border border-[var(--border-accent)] animate-card-enter">
-                <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className="font-semibold text-[var(--text-primary)]">
+              <div className="glass-card rounded-[28px] p-4 space-y-2.5 animate-card-enter">
+                <div className="flex items-center justify-between gap-2 text-[13px]">
+                  <span className="font-bold text-[var(--text-primary)]">
                     {updateProgress.version
                       ? `Обновление v${updateProgress.version}`
                       : "Обновление Sweek"}
                   </span>
                   <span
-                    className={`font-mono font-semibold ${
+                    className={`font-num font-bold ${
                       updateProgress.stage === "error"
-                        ? "text-rose-400"
+                        ? "text-[var(--danger)]"
                         : updateProgress.percent >= 100
-                          ? "text-emerald-400"
-                          : "text-violet-400"
+                          ? "text-[var(--success)]"
+                          : "text-[var(--accent)]"
                     }`}
                   >
                     {updateProgress.percent}%
@@ -331,20 +365,23 @@ export function Settings({
                 </div>
 
                 {/* Progress bar */}
-                <div className="h-2 w-full rounded-full bg-black/25 dark:bg-white/[0.08] overflow-hidden">
+                <div
+                  style={{ backgroundColor: "var(--bg-control)" }}
+                  className="h-2 w-full rounded-full overflow-hidden"
+                >
                   <div
                     className={`h-full rounded-full transition-all duration-200 ${
                       updateProgress.stage === "error"
-                        ? "bg-rose-500"
+                        ? "bg-[var(--danger)]"
                         : updateProgress.percent >= 100
-                          ? "bg-emerald-500"
-                          : "bg-gradient-to-r from-violet-500 to-sky-400"
+                          ? "bg-[var(--success)]"
+                          : "bg-[var(--accent)]"
                     }`}
                     style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }}
                   />
                 </div>
 
-                <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
+                <div className="text-[12px] text-[var(--text-secondary)] leading-snug">
                   {updateProgress.message}
                 </div>
 
@@ -352,7 +389,12 @@ export function Settings({
                   <button
                     type="button"
                     onClick={onApplyPendingUpdate}
-                    className="btn-tactile w-full py-2.5 px-4 rounded-xl text-[12.5px] font-semibold bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/20 cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--success-soft)",
+                      borderTop: "2px solid var(--success-border)",
+                      color: "var(--success)",
+                    }}
+                    className="btn-tactile w-full h-[40px] px-4 rounded-full text-[13px] font-semibold cursor-pointer"
                   >
                     Перезагрузить приложение
                   </button>
@@ -365,27 +407,27 @@ export function Settings({
         {/* Right Column: Network + Application */}
         <div className="flex flex-col gap-4">
           <section
-            className="relative z-20 flex flex-col gap-2 animate-card-enter"
-            style={{ animationDelay: "50ms" }}
+            className="relative z-20 flex flex-col gap-2.5 animate-card-enter"
+            style={{ animationDelay: "55ms" }}
           >
-            <span className="px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span className="px-2 font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               Сеть
             </span>
-            <div className="glass-card rounded-[26px] divide-y divide-[var(--border-glass)]">
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium">Локальный порт</span>
+            <div className="glass-card rounded-[32px] divide-y divide-[var(--border-glass)]">
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+                <span className="text-[14px] font-semibold">Локальный порт</span>
                 <input
                   type="text"
                   inputMode="numeric"
                   value={portDraft}
                   onChange={(e) => handlePortChange(e.target.value)}
                   onBlur={handlePortBlur}
-                  className="w-24 text-center rounded-full bg-white/[0.06] hover:bg-white/[0.09] border border-[var(--border-glass)] focus:border-[var(--border-accent)] focus:bg-[var(--accent-soft)] px-3 py-1.5 text-[12.5px] font-mono font-medium transition-all"
+                  className="shlak-input w-24 h-[36px] text-center rounded-full px-3 text-[13px] font-num font-bold"
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium">DNS-сервер</span>
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+                <span className="text-[14px] font-semibold">DNS-сервер</span>
                 <GlassDropdown
                   value={settings.dnsServer}
                   options={DNS_OPTIONS}
@@ -393,18 +435,18 @@ export function Settings({
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium">Локальная сеть напрямую</span>
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+                <span className="text-[14px] font-semibold">Локальная сеть напрямую</span>
                 <ToggleSwitch
                   checked={settings.lanBypass}
                   onChange={(lanBypass) => onUpdateSettings({ lanBypass })}
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-[13.5px] font-medium">Блокировать QUIC (UDP 443)</div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="text-[14px] font-semibold">Блокировать QUIC (UDP 443)</div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Убирает зависания TCP-прокси без UDP
                   </div>
                 </div>
@@ -417,15 +459,15 @@ export function Settings({
           </section>
 
           <section
-            className="relative z-10 flex flex-col gap-2 animate-card-enter"
-            style={{ animationDelay: "100ms" }}
+            className="relative z-10 flex flex-col gap-2.5 animate-card-enter"
+            style={{ animationDelay: "130ms" }}
           >
-            <span className="px-1 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span className="px-2 font-num text-[12px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
               Приложение
             </span>
-            <div className="glass-card rounded-[26px] divide-y divide-[var(--border-glass)]">
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium">Тема оформления</span>
+            <div className="glass-card rounded-[32px] divide-y divide-[var(--border-glass)]">
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+                <span className="text-[14px] font-semibold">Тема оформления</span>
                 <GlassDropdown
                   value={settings.theme}
                   options={THEME_OPTIONS}
@@ -433,10 +475,10 @@ export function Settings({
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-[13.5px] font-medium">Сворачивать в трей</div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="text-[14px] font-semibold">Сворачивать в трей</div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Экономит RAM в фоне
                   </div>
                 </div>
@@ -446,18 +488,18 @@ export function Settings({
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <span className="text-[13.5px] font-medium">Автозапуск с системой</span>
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
+                <span className="text-[14px] font-semibold">Автозапуск с системой</span>
                 <ToggleSwitch
                   checked={settings.autostart}
                   onChange={(autostart) => onUpdateSettings({ autostart })}
                 />
               </div>
 
-              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="px-5 py-3.5 flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-[13.5px] font-medium">Всегда от администратора</div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
+                  <div className="text-[14px] font-semibold">Всегда от администратора</div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)]">
                     Запоминает права в системе для TUN (Windows)
                   </div>
                 </div>
@@ -471,7 +513,7 @@ export function Settings({
         </div>
       </div>
 
-      {/* Rule List Drawers with smooth enter AND exit */}
+      {/* Rule List Drawers */}
       <RuleListDrawer
         open={ruleDrawer === "whitelist"}
         title="Whitelist (напрямую)"
@@ -505,29 +547,33 @@ export function Settings({
         onClose={() => setRuleDrawer(null)}
       />
 
-      {/* Logs Modal with smooth enter AND exit */}
+      {/* Logs Modal */}
       <AnimatedModal
         open={logsOpen}
         onClose={() => setLogsOpen(false)}
         maxWidthClass="max-w-[500px]"
       >
         {(requestClose) => (
-          <div className="max-h-[75vh] flex flex-col p-5">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-[15px] font-bold">Логи ядра</span>
+          <div className="max-h-[75vh] flex flex-col p-6">
+            <div className="flex items-center justify-between mb-3.5">
+              <span className="font-display text-[15.5px] font-semibold">Логи ядра</span>
               <button
                 type="button"
                 onClick={requestClose}
                 aria-label="Закрыть"
                 title="Закрыть"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+                className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <CloseIcon className="w-4 h-4" />
               </button>
             </div>
             <div
               ref={logsScrollRef}
-              className="flex-1 overflow-y-auto rounded-2xl bg-black/30 border border-[var(--border-glass)] p-3.5 font-mono text-[11.5px] text-[var(--text-secondary)] flex flex-col gap-1 selectable-text"
+              style={{
+                backgroundColor: "var(--bg-shell)",
+                borderTop: "2px solid var(--border-top)",
+              }}
+              className="flex-1 overflow-y-auto rounded-[24px] p-4 font-mono text-[11.5px] text-[var(--text-secondary)] flex flex-col gap-1 selectable-text"
             >
               {logs.length === 0 && <div className="opacity-70">Логов пока нет</div>}
               {logs.map((line, i) => (

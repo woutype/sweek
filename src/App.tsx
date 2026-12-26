@@ -51,9 +51,9 @@ const THEME_CACHE_KEY = "sweek_theme_cache";
 type ToastType = "error" | "success" | "info";
 
 const TOAST_STYLES: Record<ToastType, string> = {
-  error: "border-red-500/35 text-red-600 dark:text-red-200",
-  success: "border-emerald-500/35 text-emerald-700 dark:text-emerald-200",
-  info: "border-[var(--border-accent)] text-[var(--text-primary)]",
+  error: "bg-[#2a1618] text-[var(--danger)] border-t-2 border-[var(--danger-border-top)]",
+  success: "bg-[#14261e] text-[var(--success)] border-t-2 border-[var(--success-border)]",
+  info: "bg-[var(--bg-control-active)] text-[var(--text-primary)] border-t-2 border-[var(--border-top-strong)]",
 };
 
 /** Everything that affects the generated sing-box config; a change triggers a hot reload. */
@@ -810,40 +810,43 @@ export function App() {
 
         {/* Update progress bar card (visible on non-Settings tabs too) */}
         {updateProgress && activeTab !== "settings" && (
-          <div className="fixed bottom-5 right-5 z-40 w-[320px] glass-sheet rounded-2xl p-3.5 shadow-2xl border border-[var(--border-accent)] space-y-2 animate-chip-pop">
-            <div className="flex items-center justify-between gap-2 text-[12px]">
+          <div className="fixed bottom-5 right-5 z-40 w-[320px] glass-sheet rounded-[28px] p-4 space-y-2.5 animate-chip-pop">
+            <div className="flex items-center justify-between gap-2 text-[12.5px]">
               <span className="font-semibold text-[var(--text-primary)] truncate">
                 {updateProgress.version
                   ? `Обновление v${updateProgress.version}`
                   : "Обновление Sweek"}
               </span>
               <span
-                className={`font-mono font-semibold shrink-0 ${
+                className={`font-num font-bold shrink-0 ${
                   updateProgress.stage === "error"
-                    ? "text-rose-400"
+                    ? "text-[var(--danger)]"
                     : updateProgress.percent >= 100
-                      ? "text-emerald-400"
-                      : "text-violet-400"
+                      ? "text-[var(--success)]"
+                      : "text-[var(--accent)]"
                 }`}
               >
                 {updateProgress.percent}%
               </span>
             </div>
 
-            <div className="h-1.5 w-full rounded-full bg-black/25 dark:bg-white/[0.08] overflow-hidden">
+            <div
+              style={{ backgroundColor: "var(--bg-control)" }}
+              className="h-2 w-full rounded-full overflow-hidden"
+            >
               <div
                 className={`h-full rounded-full transition-all duration-200 ${
                   updateProgress.stage === "error"
-                    ? "bg-rose-500"
+                    ? "bg-[var(--danger)]"
                     : updateProgress.percent >= 100
-                      ? "bg-emerald-500"
-                      : "bg-gradient-to-r from-violet-500 to-sky-400"
+                      ? "bg-[var(--success)]"
+                      : "bg-[var(--accent)]"
                 }`}
                 style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }}
               />
             </div>
 
-            <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
+            <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug">
               {updateProgress.message}
             </div>
 
@@ -855,7 +858,12 @@ export function App() {
                     showToast(`Не удалось перезапустить для обновления: ${String(err)}`);
                   });
                 }}
-                className="btn-tactile w-full py-2 px-3 rounded-xl text-[12px] font-semibold bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/20 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--success-soft)",
+                  color: "var(--success)",
+                  borderTop: "2px solid var(--success-border)",
+                }}
+                className="btn-tactile w-full h-[38px] rounded-full text-[13px] font-semibold cursor-pointer"
               >
                 Перезагрузить приложение
               </button>
@@ -871,16 +879,16 @@ export function App() {
         >
           {(requestClose) =>
             portConflict && (
-              <div className="p-5 space-y-4">
+              <div className="p-6 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-[16px] font-bold text-[var(--text-primary)]">
+                    <h3 className="font-display text-[15.5px] font-semibold text-[var(--text-primary)]">
                       Порт {portConflict.port} уже занят
                     </h3>
-                    <p className="text-[12.5px] text-[var(--text-secondary)] mt-1 leading-snug">
+                    <p className="text-[13px] text-[var(--text-secondary)] mt-1 leading-snug">
                       Другая программа (например, v2rayN, Nekoray или другой прокси-клиент) уже
                       использует локальный порт{" "}
-                      <span className="font-mono font-semibold text-[var(--text-primary)]">
+                      <span className="font-num font-bold text-[var(--text-primary)]">
                         {portConflict.port}
                       </span>
                       .
@@ -889,13 +897,19 @@ export function App() {
                   <button
                     type="button"
                     onClick={requestClose}
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+                    className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
                   >
                     <CloseIcon className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="rounded-2xl bg-black/20 border border-[var(--border-glass)] p-3.5 space-y-2 text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                <div
+                  style={{
+                    backgroundColor: "var(--bg-control)",
+                    borderTop: "2px solid var(--border-top)",
+                  }}
+                  className="rounded-[24px] p-4 space-y-2 text-[13px] text-[var(--text-secondary)] leading-relaxed"
+                >
                   <div className="font-semibold text-[var(--text-primary)]">
                     Как исправить за 10 секунд:
                   </div>
@@ -911,8 +925,11 @@ export function App() {
                         Сеть → Локальный порт
                       </span>{" "}
                       замените{" "}
-                      <span className="font-mono text-rose-400">{portConflict.port}</span> на{" "}
-                      <span className="font-mono font-semibold text-emerald-400">
+                      <span className="font-num font-bold text-[var(--danger)]">
+                        {portConflict.port}
+                      </span>{" "}
+                      на{" "}
+                      <span className="font-num font-bold text-[var(--success)]">
                         {portConflict.suggested}
                       </span>{" "}
                       (или любой свободный от 1024 до 65535).
@@ -925,7 +942,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={requestClose}
-                    className="btn-tactile py-2.5 px-4 rounded-xl text-[12.5px] font-semibold bg-white/[0.06] hover:bg-white/[0.1] border border-[var(--border-glass)] text-[var(--text-primary)] cursor-pointer"
+                    className="pill-control h-[42px] px-4 text-[13.5px] font-semibold cursor-pointer"
                   >
                     Закрыть
                   </button>
@@ -936,10 +953,10 @@ export function App() {
                       if (compactMode) handleToggleCompactMode();
                       setActiveTab("settings");
                     }}
-                    className="btn-tactile py-2.5 px-4 rounded-xl text-[12.5px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-white shadow-lg shadow-violet-600/25 flex items-center justify-center gap-2 cursor-pointer"
+                    className="pill-primary h-[42px] px-4 text-[13.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <SettingsIcon className="w-4 h-4" />
-                    Перейти в Настройки
+                    Настройки
                   </button>
                 </div>
               </div>
@@ -947,10 +964,10 @@ export function App() {
           }
         </AnimatedModal>
 
-        {/* Animated error / status Toast */}
+        {/* Animated Shlak Pill Toast */}
         {toast && (
           <div
-            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[540px] glass-sheet rounded-2xl pl-4 pr-2.5 py-2.5 flex items-center gap-2.5 shadow-2xl border text-[12.5px] leading-snug ${TOAST_STYLES[toast.type]} ${
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[540px] rounded-full pl-5 pr-3 py-2.5 flex items-center gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.45)] text-[13.5px] font-medium leading-snug ${TOAST_STYLES[toast.type]} ${
               toast.closing ? "animate-chip-out" : "animate-chip-pop"
             }`}
           >

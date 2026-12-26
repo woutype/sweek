@@ -43,7 +43,7 @@ export function TitleBar({
             }
           : undefined
       }
-      className={`flex items-center justify-between h-13 shrink-0 select-none ${
+      className={`flex items-center justify-between h-14 shrink-0 select-none ${
         compactMode ? "px-4" : "px-6"
       }`}
     >
@@ -52,11 +52,11 @@ export function TitleBar({
         data-tauri-drag-region
         className="flex items-baseline gap-2.5 pointer-events-none animate-value-swap min-w-0"
       >
-        <h1 className="text-[16px] font-bold tracking-tight truncate">
+        <h1 className="font-display text-[15.5px] font-semibold truncate">
           {compactMode ? "Sweek" : title}
         </h1>
         {!compactMode && subtitle && (
-          <span className="text-[12px] text-[var(--text-secondary)] font-medium truncate">
+          <span className="text-[12.5px] text-[var(--text-secondary)] font-medium truncate">
             {subtitle}
           </span>
         )}
@@ -68,10 +68,10 @@ export function TitleBar({
           onClick={onToggleCompact}
           title={compactMode ? "Полный режим" : "Минималистичный режим"}
           aria-label={compactMode ? "Полный режим" : "Минималистичный режим"}
-          className={`w-8 h-8 rounded-full flex items-center justify-center active:scale-88 transition-all duration-150 cursor-pointer ${
+          className={`w-8 h-8 flex items-center justify-center cursor-pointer ${
             compactMode
-              ? "text-violet-400 bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10"
+              ? "pill-soft-accent"
+              : "pill-control text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <span key={compactMode ? "expand" : "compact"} className="animate-icon-pop flex">
@@ -88,7 +88,7 @@ export function TitleBar({
           onClick={onMinimize}
           title="Свернуть"
           aria-label="Свернуть"
-          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-88 transition-all duration-150 cursor-pointer"
+          className="pill-control w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
           <MinimizeIcon className="w-4 h-4" />
         </button>
@@ -99,7 +99,7 @@ export function TitleBar({
             onClick={onToggleMaximize}
             title={isMaximized ? "Восстановить размер" : "Развернуть"}
             aria-label={isMaximized ? "Восстановить размер" : "Развернуть"}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-88 transition-all duration-150 cursor-pointer"
+            className="pill-control w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <span key={isMaximized ? "restore" : "max"} className="animate-icon-pop flex">
               {isMaximized ? (
@@ -116,7 +116,7 @@ export function TitleBar({
           onClick={onClose}
           title={minimizeToTray ? "Свернуть в трей" : "Закрыть"}
           aria-label={minimizeToTray ? "Свернуть в трей" : "Закрыть"}
-          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-white hover:bg-red-500/85 active:scale-88 transition-all duration-150 cursor-pointer"
+          className="pill-control w-8 h-8 flex items-center justify-center text-[var(--text-secondary)] hover:!bg-[var(--danger-soft)] hover:!text-[var(--danger)] cursor-pointer"
         >
           <CloseIcon className="w-4 h-4" />
         </button>

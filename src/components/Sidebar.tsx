@@ -29,28 +29,28 @@ export function Sidebar({
   );
 
   // Collapsed width = 69px (- 1px right border = 68px), px-3 = 24px => exact 44px inner width.
-  // Height of every item = 44px (h-11) => exact 44x44 (1:1) rounded squares with dead-centered icons!
+  // Height of every item = 44px (h-11) => exact 44x44 circles when collapsed, full pills when expanded.
   return (
     <aside
       style={{
-        background: "var(--bg-sidebar)",
+        backgroundColor: "var(--bg-sidebar)",
         contain: "layout style",
       }}
       className={`relative z-20 flex flex-col shrink-0 border-r border-[var(--border-glass)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] py-3.5 px-3 overflow-hidden ${
-        expanded ? "w-48" : "w-[69px]"
+        expanded ? "w-[196px]" : "w-[69px]"
       }`}
     >
-      {/* Top toggle (exact 44x44 square) + clean brand icon */}
+      {/* Top toggle + springy brand badge */}
       <div className="flex items-center gap-2.5 mb-6 h-11 shrink-0">
         <button
           type="button"
           onClick={onToggleExpand}
           title={expanded ? "Свернуть меню" : "Развернуть меню"}
-          className="w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all duration-150 cursor-pointer"
+          className="pill-control w-11 h-11 flex items-center justify-center shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
         >
           <MenuIcon
             className={`w-5 h-5 transition-transform duration-250 ease-out ${
-              expanded ? "rotate-90 text-violet-400" : ""
+              expanded ? "rotate-90 text-[var(--accent)]" : ""
             }`}
           />
         </button>
@@ -64,9 +64,9 @@ export function Sidebar({
             src="/icon.png"
             alt="Sweek"
             draggable={false}
-            className="w-7 h-7 rounded-lg shrink-0"
+            className="brand-spring w-7 h-7 rounded-[10px] shrink-0"
           />
-          <span className="font-bold text-[15.5px] tracking-tight whitespace-nowrap">
+          <span className="font-display font-bold text-[15px] whitespace-nowrap">
             Sweek
           </span>
         </div>
@@ -74,16 +74,16 @@ export function Sidebar({
 
       {/* Navigation items: each slot is 44px tall + 8px gap = 52px stride */}
       <nav className="relative flex flex-col gap-2 flex-1">
-        {/* Sliding active indicator: exact 44x44 square when collapsed, full pill when expanded */}
+        {/* Sliding pill active indicator */}
         <div
           aria-hidden="true"
           style={{
             transform: `translate3d(0, ${activeIndex * 52}px, 0)`,
+            backgroundColor: "var(--accent-soft)",
+            borderTop: "2px solid var(--border-accent)",
           }}
-          className="pointer-events-none absolute top-0 left-0 right-0 h-11 rounded-[14px] bg-[var(--accent-soft)] border border-[var(--border-accent)] transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform flex items-center"
-        >
-          <span className="w-1 h-4 rounded-r-full bg-violet-400" />
-        </div>
+          className="pointer-events-none absolute top-0 left-0 right-0 h-11 rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform flex items-center"
+        />
 
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
@@ -93,19 +93,19 @@ export function Sidebar({
               type="button"
               onClick={() => onSelectTab(id)}
               title={!expanded ? label : undefined}
-              className={`group relative z-10 flex items-center h-11 rounded-[14px] transition-colors duration-150 cursor-pointer ${
+              className={`group relative z-10 flex items-center h-11 rounded-full transition-all duration-200 cursor-pointer active:scale-[0.96] ${
                 active
-                  ? "text-[var(--accent)] font-semibold"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]"
+                  ? "text-[var(--accent)] font-bold"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)]"
               }`}
             >
-              {/* Fixed 44x44 leading icon square so icon stays dead-center */}
+              {/* Fixed 44x44 leading icon circle so icon stays dead-center */}
               <span className="w-11 h-11 flex items-center justify-center shrink-0">
-                <Icon className="w-[21px] h-[21px] transition-transform duration-150 group-hover:scale-105" />
+                <Icon className="w-[20px] h-[20px] transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:scale-110" />
               </span>
 
               <span
-                className={`text-[13.5px] pr-3 whitespace-nowrap transition-opacity duration-200 ${
+                className={`text-[14px] pr-3 whitespace-nowrap transition-opacity duration-200 ${
                   expanded ? "opacity-100" : "opacity-0 pointer-events-none"
                 }`}
               >
@@ -116,10 +116,19 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Bottom status indicator: exact 44x44 square when collapsed */}
+      {/* Bottom status pill: exact 44x44 circle when collapsed */}
       <div className="mt-auto pt-3 shrink-0">
         <div
-          className="flex items-center h-11 rounded-[14px] bg-white/[0.035] border border-[var(--border-glass)] overflow-hidden"
+          style={{
+            backgroundColor:
+              connectionState === "connected"
+                ? "var(--success-soft)"
+                : connectionState === "connecting"
+                  ? "var(--accent-soft)"
+                  : "var(--bg-control)",
+            borderTop: "2px solid var(--border-top)",
+          }}
+          className="flex items-center h-11 rounded-full overflow-hidden transition-colors duration-250"
           title={
             connectionState === "connected"
               ? "Подключено"
@@ -128,26 +137,32 @@ export function Sidebar({
                 : "Отключено"
           }
         >
-          <span className="w-[42px] h-[42px] flex items-center justify-center shrink-0">
+          <span className="w-11 h-11 flex items-center justify-center shrink-0">
             <span className="relative flex h-2.5 w-2.5">
               {connectionState === "connected" && (
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--success)] opacity-60" />
               )}
               <span
                 className={`relative inline-flex rounded-full h-2.5 w-2.5 transition-colors ${
                   connectionState === "connected"
-                    ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+                    ? "bg-[var(--success)] shadow-[0_0_8px_rgba(76,195,138,0.75)]"
                     : connectionState === "connecting"
-                      ? "bg-violet-400 animate-pulse"
-                      : "bg-zinc-500"
+                      ? "bg-[var(--accent)] animate-pulse"
+                      : "bg-[var(--text-secondary)]/60"
                 }`}
               />
             </span>
           </span>
 
           <span
-            className={`text-[12px] font-medium text-[var(--text-secondary)] pr-3 whitespace-nowrap transition-opacity duration-200 ${
+            className={`text-[12.5px] font-semibold pr-3 whitespace-nowrap transition-opacity duration-200 ${
               expanded ? "opacity-100" : "opacity-0 pointer-events-none"
+            } ${
+              connectionState === "connected"
+                ? "text-[var(--success)]"
+                : connectionState === "connecting"
+                  ? "text-[var(--accent)]"
+                  : "text-[var(--text-secondary)]"
             }`}
           >
             {connectionState === "connected"

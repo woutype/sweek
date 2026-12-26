@@ -74,14 +74,14 @@ export function AnimatedModal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4 ${
+      style={{ backgroundColor: "var(--bg-overlay)" }}
+      className={`fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[6px] p-4 ${
         closing ? "animate-backdrop-out" : "animate-backdrop-in"
       }`}
       onClick={requestClose}
     >
       <div
-        style={{ backdropFilter: "none", WebkitBackdropFilter: "none" }}
-        className={`glass-sheet w-full ${maxWidthClass} rounded-[28px] shadow-2xl ${
+        className={`glass-sheet w-full ${maxWidthClass} rounded-[34px] ${
           closing ? "animate-modal-out" : "animate-modal-in"
         }`}
         onClick={(e) => e.stopPropagation()}

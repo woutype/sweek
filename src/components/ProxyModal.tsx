@@ -59,8 +59,6 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
 
     const nextUsername = username.trim() || undefined;
     const nextPassword = password || undefined;
-    // Keep previous test results only if the connection itself did not change;
-    // otherwise they would describe a different server.
     const sameEndpoint =
       initial != null &&
       initial.host === cleanHost &&
@@ -138,7 +136,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
           <div className="p-6">
             {/* Header */}
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-[16px] font-bold tracking-tight">
+              <h2 className="font-display text-[16px] font-semibold">
                 {isEdit ? "Редактировать прокси" : "Добавить прокси"}
               </h2>
               <button
@@ -146,25 +144,25 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                 onClick={requestClose}
                 aria-label="Закрыть"
                 title="Закрыть"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+                className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <CloseIcon className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Centered pill tabs with sliding GPU indicator */}
+            {/* Shlak-style segmented pill tabs with sliding thumb */}
             {!isEdit && (
-              <div className="flex justify-center mb-4">
-                <div className="relative grid grid-cols-2 p-1 rounded-full bg-white/[0.06] border border-[var(--border-glass)] w-[300px]">
+              <div className="mb-4">
+                <div className="segmented w-full">
                   <div
                     aria-hidden="true"
+                    className="segmented-thumb"
                     style={{
                       transform:
                         mode === "string"
-                          ? "translate3d(0%, 0, 0)"
-                          : "translate3d(100%, 0, 0)",
+                          ? "translateX(0)"
+                          : "translateX(calc(100% + 4px))",
                     }}
-                    className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-[var(--accent)] shadow-md shadow-violet-600/25 transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]"
                   />
                   <button
                     type="button"
@@ -172,9 +170,9 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       setMode("string");
                       setError(null);
                     }}
-                    className={`relative z-10 py-1.5 rounded-full text-[12.5px] font-semibold transition-colors duration-200 cursor-pointer ${
+                    className={`relative z-10 h-[34px] rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
                       mode === "string"
-                        ? "text-white"
+                        ? "text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -186,9 +184,9 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       setMode("manual");
                       setError(null);
                     }}
-                    className={`relative z-10 py-1.5 rounded-full text-[12.5px] font-semibold transition-colors duration-200 cursor-pointer ${
+                    className={`relative z-10 h-[34px] rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
                       mode === "manual"
-                        ? "text-white"
+                        ? "text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -209,15 +207,15 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                     placeholder={
                       "socks5://user:pass@ip:port#MyProxy\nили 203.0.113.10:1080:user:pass\n(можно вставить сразу списком)"
                     }
-                    className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] px-4 py-3 text-[12.5px] font-mono outline-none focus:border-[var(--accent)] transition-colors resize-none placeholder:text-[var(--text-secondary)]/60"
+                    className="shlak-input w-full rounded-[24px] px-4 py-3 text-[12.5px] font-mono resize-none"
                   />
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => void handlePaste()}
-                      className="btn-tactile flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[12.5px] font-medium bg-white/[0.07] hover:bg-white/[0.13] border border-[var(--border-glass)] cursor-pointer shrink-0"
+                      className="pill-control flex items-center gap-1.5 h-[40px] px-4 text-[13px] font-semibold cursor-pointer shrink-0"
                     >
-                      <ClipboardIcon className="w-4 h-4 text-violet-400" />
+                      <ClipboardIcon className="w-4 h-4 text-[var(--accent)]" />
                       Из буфера
                     </button>
                     <input
@@ -225,14 +223,14 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       value={linkName}
                       onChange={(e) => setLinkName(e.target.value)}
                       placeholder="Название (опционально)"
-                      className="w-full rounded-full bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[12.5px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                      className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px]"
                     />
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1 ml-1">
+                    <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                       Название
                     </label>
                     <input
@@ -240,12 +238,12 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Например, MyProxy"
-                      className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                      className="shlak-input w-full h-[40px] rounded-full px-4 text-[13.5px]"
                     />
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="col-span-2">
-                      <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1 ml-1">
+                      <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                         IP или домен
                       </label>
                       <input
@@ -253,11 +251,11 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         value={host}
                         onChange={(e) => setHost(e.target.value)}
                         placeholder="203.0.113.10"
-                        className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] font-mono outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                        className="shlak-input w-full h-[40px] rounded-full px-4 text-[13px] font-mono"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1 ml-1">
+                      <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                         Порт
                       </label>
                       <input
@@ -266,12 +264,12 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         value={port}
                         onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
                         placeholder="1080"
-                        className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] font-mono outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                        className="shlak-input w-full h-[40px] rounded-full px-3 text-center text-[13px] font-num font-bold"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1 ml-1">
+                    <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                       Логин (необязательно)
                     </label>
                     <input
@@ -279,11 +277,11 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder="Логин"
-                      className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                      className="shlak-input w-full h-[40px] rounded-full px-4 text-[13.5px]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1 ml-1">
+                    <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
                       Пароль (необязательно)
                     </label>
                     <div className="relative">
@@ -292,14 +290,14 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Пароль"
-                        className="w-full rounded-2xl bg-black/20 border border-[var(--border-glass)] pl-4 pr-11 py-2.5 text-[13px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+                        className="shlak-input w-full h-[40px] rounded-full pl-4 pr-11 text-[13.5px]"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPass((v) => !v)}
                         aria-label={showPass ? "Скрыть пароль" : "Показать пароль"}
                         title={showPass ? "Скрыть пароль" : "Показать пароль"}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer"
                       >
                         {showPass ? (
                           <EyeOffIcon className="w-4 h-4" />
@@ -314,41 +312,57 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
             </div>
 
             {error && (
-              <div className="mt-3 animate-chip-pop rounded-2xl bg-red-500/15 border border-red-500/30 px-3.5 py-2 text-[12px] text-red-300">
+              <div
+                style={{
+                  backgroundColor: "var(--danger-soft)",
+                  borderTop: "2px solid var(--danger-border-top)",
+                  color: "var(--danger)",
+                }}
+                className="mt-3 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
+              >
                 {error}
               </div>
             )}
             {testNotice && (
               <div
-                className={`mt-3 animate-chip-pop rounded-2xl border px-3.5 py-2 text-[12px] ${
+                style={
                   testNotice.ok
-                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                    : "bg-red-500/15 border-red-500/30 text-red-300"
-                }`}
+                    ? {
+                        backgroundColor: "var(--success-soft)",
+                        borderTop: "2px solid var(--success-border)",
+                        color: "var(--success)",
+                      }
+                    : {
+                        backgroundColor: "var(--danger-soft)",
+                        borderTop: "2px solid var(--danger-border-top)",
+                        color: "var(--danger)",
+                      }
+                }
+                className="mt-3 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
               >
                 {testNotice.text}
               </div>
             )}
 
-            {/* Centered action buttons */}
-            <div className="flex items-center justify-center gap-3 mt-5">
+            {/* Action buttons */}
+            <div className="grid grid-cols-2 gap-2.5 mt-5">
               <button
                 type="button"
                 disabled={testing}
                 onClick={() => void handleTest()}
-                className="btn-tactile flex items-center gap-1.5 px-5 py-2.5 rounded-full text-[13px] font-semibold bg-white/[0.08] hover:bg-white/[0.15] border border-[var(--border-glass)] cursor-pointer disabled:opacity-50"
+                className="pill-control h-[42px] flex items-center justify-center gap-2 text-[14px] font-semibold cursor-pointer"
               >
                 {testing ? (
-                  <SpinnerIcon className="w-4 h-4 animate-orbit text-violet-400" />
+                  <SpinnerIcon className="w-4 h-4 animate-orbit text-[var(--accent)]" />
                 ) : (
-                  <BoltIcon className="w-4 h-4 text-violet-400" />
+                  <BoltIcon className="w-4 h-4 text-[var(--accent)]" />
                 )}
                 Проверить
               </button>
               <button
                 type="button"
                 onClick={handleSave}
-                className="btn-tactile px-6 py-2.5 rounded-full text-[13px] font-semibold bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-white shadow-lg shadow-violet-600/30 cursor-pointer"
+                className="pill-primary h-[42px] text-[14px] font-semibold cursor-pointer"
               >
                 Сохранить
               </button>

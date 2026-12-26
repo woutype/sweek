@@ -31,8 +31,6 @@ export function RuleListDrawer({
   const [input, setInput] = useState("");
   const [removingSet, setRemovingSet] = useState<Record<string, boolean>>({});
   const removeTimersRef = useRef<number[]>([]);
-  // Latest list for delayed removals: two quick deletions must not resurrect the first one
-  // by filtering a stale `items` snapshot.
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
@@ -83,21 +81,23 @@ export function RuleListDrawer({
           {/* Header */}
           <div className="flex items-start justify-between gap-3 mb-4 shrink-0">
             <div>
-              <h2 className="text-[16px] font-bold tracking-tight">{title}</h2>
-              <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">{subtitle}</p>
+              <h2 className="font-display text-[15.5px] font-semibold">{title}</h2>
+              <p className="text-[12.5px] text-[var(--text-secondary)] mt-1 leading-snug">
+                {subtitle}
+              </p>
             </div>
             <button
               type="button"
               onClick={requestClose}
               aria-label="Закрыть"
               title="Закрыть"
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-all cursor-pointer shrink-0"
+              className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
             >
               <CloseIcon className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Input + circular '+' button */}
+          {/* Pill input + circular '+' button */}
           <div className="flex items-center gap-2 mb-4 shrink-0">
             <input
               type="text"
@@ -110,29 +110,42 @@ export function RuleListDrawer({
                 }
               }}
               placeholder={placeholder}
-              className="flex-1 rounded-full bg-black/20 border border-[var(--border-glass)] px-4 py-2.5 text-[13px] outline-none focus:border-[var(--accent)] transition-colors placeholder:text-[var(--text-secondary)]/60"
+              className="shlak-input flex-1 h-[42px] rounded-full px-4 text-[13.5px]"
             />
             <button
               type="button"
               onClick={handleAdd}
               title="Добавить"
-              className={`btn-tactile w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-white cursor-pointer shadow-md ${
+              style={
                 accent === "blacklist"
-                  ? "bg-red-500 hover:bg-red-600 shadow-red-500/25"
-                  : "bg-[var(--accent)] hover:bg-[var(--accent-strong)] shadow-violet-600/25"
+                  ? {
+                      backgroundColor: "var(--danger)",
+                      color: "#ffffff",
+                      borderTop: "2px solid rgba(255,255,255,0.2)",
+                    }
+                  : undefined
+              }
+              className={`w-[42px] h-[42px] rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
+                accent === "blacklist" ? "btn-tactile" : "pill-primary"
               }`}
             >
               <PlusIcon className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="text-[11.5px] font-semibold text-[var(--text-secondary)] mb-2 shrink-0">
+          <div className="text-[12px] font-num font-semibold text-[var(--text-secondary)] mb-2.5 shrink-0 pl-1">
             Добавлено ({items.length})
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 pt-0.5 pb-2">
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1 pt-0.5 pb-2">
             {items.length === 0 ? (
-              <div className="animate-tab-enter rounded-2xl border border-dashed border-[var(--border-glass)] py-8 text-center text-[12.5px] text-[var(--text-secondary)]">
+              <div
+                style={{
+                  backgroundColor: "var(--bg-control)",
+                  border: "1.5px dashed var(--border-glass)",
+                }}
+                className="animate-tab-enter rounded-[26px] py-8 px-4 text-center text-[13px] text-[var(--text-secondary)]"
+              >
                 {emptyText}
               </div>
             ) : (
@@ -140,12 +153,21 @@ export function RuleListDrawer({
                 {items.map((item) => (
                   <span
                     key={item}
-                    className={`inline-flex items-center gap-1.5 pl-3.5 pr-2 py-1.5 rounded-full text-[12.5px] font-mono border ${
-                      removingSet[item] ? "animate-chip-out" : "animate-chip-pop"
-                    } ${
+                    style={
                       accent === "blacklist"
-                        ? "bg-red-500/12 border-red-500/25 text-red-300"
-                        : "bg-[var(--accent-soft)] border-[var(--border-accent)] text-[var(--text-primary)]"
+                        ? {
+                            backgroundColor: "var(--danger-soft)",
+                            borderTop: "2px solid var(--danger-border-top)",
+                            color: "var(--danger)",
+                          }
+                        : {
+                            backgroundColor: "var(--accent-soft)",
+                            borderTop: "2px solid rgba(76, 125, 224, 0.25)",
+                            color: "var(--text-primary)",
+                          }
+                    }
+                    className={`inline-flex items-center gap-1.5 pl-3.5 pr-2 py-1.5 rounded-full text-[12.5px] font-mono ${
+                      removingSet[item] ? "animate-chip-out" : "animate-chip-pop"
                     }`}
                   >
                     <span className="max-w-[260px] truncate">{item}</span>
@@ -154,7 +176,7 @@ export function RuleListDrawer({
                       onClick={() => handleRemove(item)}
                       aria-label={`Удалить ${item}`}
                       title="Удалить"
-                      className="w-4 h-4 rounded-full flex items-center justify-center hover:bg-white/15 active:scale-85 transition-all cursor-pointer"
+                      className="w-5 h-5 rounded-full flex items-center justify-center hover:bg-black/20 active:scale-85 transition-all cursor-pointer"
                     >
                       <CloseIcon className="w-3 h-3" />
                     </button>

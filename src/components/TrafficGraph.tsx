@@ -46,7 +46,7 @@ function SmoothSparkline({
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-14 overflow-visible">
       <defs>
         <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.34" />
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
           <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
         </linearGradient>
       </defs>
@@ -70,7 +70,7 @@ function SmoothSparkline({
         strokeLinejoin="round"
       />
       {last && (
-        <circle cx={last.x} cy={last.y} r="3" fill={stroke} className="opacity-90" />
+        <circle cx={last.x} cy={last.y} r="3" fill={stroke} className="opacity-95" />
       )}
     </svg>
   );
@@ -86,39 +86,51 @@ export function TrafficGraph({
   const currentUp = upHistory[upHistory.length - 1] ?? 0;
 
   return (
-    <div className="glass-card rounded-[26px] p-5 grid grid-cols-2 gap-5">
+    <div className="glass-card rounded-[32px] p-5 grid grid-cols-2 gap-5">
       {/* Download */}
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">
-            <ArrowDownCircleIcon className="w-4 h-4 text-violet-400" />
+          <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-secondary)]">
+            <ArrowDownCircleIcon className="w-4 h-4 text-[var(--accent)]" />
             Принято
           </span>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/[0.05] text-[var(--text-secondary)]">
+          <span
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top)",
+            }}
+            className="text-[11px] font-num font-semibold px-2.5 py-0.5 rounded-full text-[var(--text-secondary)]"
+          >
             {formatBytes(totalDown)}
           </span>
         </div>
-        <div className="text-[18px] font-bold font-mono tracking-tight">
+        <div className="text-[18px] font-bold font-num tracking-tight">
           {formatSpeed(currentDown)}
         </div>
-        <SmoothSparkline data={downHistory} stroke="#8B5CF6" fillId="grad-down" />
+        <SmoothSparkline data={downHistory} stroke="#4C7DE0" fillId="grad-down" />
       </div>
 
       {/* Upload */}
       <div className="flex flex-col gap-2 border-l border-[var(--border-glass)] pl-5">
         <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">
-            <ArrowUpCircleIcon className="w-4 h-4 text-emerald-400" />
+          <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-secondary)]">
+            <ArrowUpCircleIcon className="w-4 h-4 text-[var(--success)]" />
             Отдано
           </span>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/[0.05] text-[var(--text-secondary)]">
+          <span
+            style={{
+              backgroundColor: "var(--bg-control)",
+              borderTop: "2px solid var(--border-top)",
+            }}
+            className="text-[11px] font-num font-semibold px-2.5 py-0.5 rounded-full text-[var(--text-secondary)]"
+          >
             {formatBytes(totalUp)}
           </span>
         </div>
-        <div className="text-[18px] font-bold font-mono tracking-tight">
+        <div className="text-[18px] font-bold font-num tracking-tight">
           {formatSpeed(currentUp)}
         </div>
-        <SmoothSparkline data={upHistory} stroke="#10B981" fillId="grad-up" />
+        <SmoothSparkline data={upHistory} stroke="#4CC38A" fillId="grad-up" />
       </div>
     </div>
   );
