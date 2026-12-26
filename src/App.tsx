@@ -668,19 +668,28 @@ export function App() {
     const nextCompact = !compactMode;
     setCompactMorphing(true);
 
+    // Fade out current content quickly (110ms), then smoothly animate the native
+    // window bounds at 60 FPS, and fade the new layout in as the window lands.
     window.setTimeout(() => {
+      if (nextCompact) {
+        // Switch to compact DOM before shrinking so the 12-col grid doesn't reflow
+        // on every frame of the shrink animation.
+        setCompactMode(true);
+      }
       void setWindowCompactMode(nextCompact, savedWindowSizeRef.current).then((prev) => {
         if (nextCompact && prev) {
           savedWindowSizeRef.current = prev;
         }
-        setCompactMode(nextCompact);
+        if (!nextCompact) {
+          setCompactMode(false);
+        }
         window.requestAnimationFrame(() => {
-          window.setTimeout(() => {
+          window.requestAnimationFrame(() => {
             setCompactMorphing(false);
-          }, 30);
+          });
         });
       });
-    }, 170);
+    }, 110);
   };
 
   if (!loaded) {
@@ -735,9 +744,9 @@ export function App() {
 
         <main
           key={`${compactMode ? "compact" : activeTab}`}
-          className={`flex-1 min-h-0 overflow-hidden transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`flex-1 min-h-0 overflow-hidden will-change-[transform,opacity] transition-[transform,opacity] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             compactMorphing
-              ? "opacity-0 scale-[0.95] translate-y-1.5"
+              ? "opacity-0 scale-[0.97] translate-y-1"
               : "opacity-100 scale-100 translate-y-0 animate-tab-enter"
           }`}
         >

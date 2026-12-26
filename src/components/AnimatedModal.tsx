@@ -75,7 +75,7 @@ export function AnimatedModal({
   return (
     <div
       style={{ backgroundColor: "var(--bg-overlay)" }}
-      className={`fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[6px] p-4 ${
+      className={`fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[4px] p-4 ${
         closing ? "animate-backdrop-out" : "animate-backdrop-in"
       }`}
       onClick={requestClose}

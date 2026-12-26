@@ -59,13 +59,13 @@ function ToggleSwitch({
               borderTop: "2px solid var(--border-top)",
             }
       }
-      className="group relative w-12 h-7 rounded-full transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0"
+      className="group relative w-12 h-7 rounded-full transition-[background-color,box-shadow] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer shrink-0"
     >
       <span
-        className={`block h-5 rounded-full bg-white shadow-md transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] w-5 group-active:w-6 ${
+        className={`block w-5 h-5 rounded-full bg-white shadow-md will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
           checked
-            ? "translate-x-[23px] group-active:translate-x-[19px]"
-            : "translate-x-[4px]"
+            ? "translate-x-[23px] origin-right group-active:scale-x-[1.18]"
+            : "translate-x-[4px] origin-left group-active:scale-x-[1.18]"
         }`}
       />
     </button>

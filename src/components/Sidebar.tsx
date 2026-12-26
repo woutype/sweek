@@ -93,7 +93,7 @@ export function Sidebar({
               type="button"
               onClick={() => onSelectTab(id)}
               title={!expanded ? label : undefined}
-              className={`group relative z-10 flex items-center h-11 rounded-full transition-all duration-200 cursor-pointer active:scale-[0.96] ${
+              className={`group relative z-10 flex items-center h-11 rounded-full transition-[transform,color,background-color] duration-200 cursor-pointer active:scale-[0.96] ${
                 active
                   ? "text-[var(--accent)] font-bold"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-control)]"

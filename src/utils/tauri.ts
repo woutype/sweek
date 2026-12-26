@@ -233,12 +233,17 @@ export async function subscribeWindowState(
     // ignore
   }
 
-  const unlistenResize = await win.onResized(async () => {
-    try {
-      onMaximizedChange(await win.isMaximized());
-    } catch {
-      // ignore
-    }
+  let resizeTimer: number | null = null;
+  const unlistenResize = await win.onResized(() => {
+    if (resizeTimer) window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(async () => {
+      resizeTimer = null;
+      try {
+        onMaximizedChange(await win.isMaximized());
+      } catch {
+        // ignore
+      }
+    }, 90);
   });
 
   const unlistenFocus = await win.onFocusChanged(({ payload: focused }) => {
@@ -248,6 +253,7 @@ export async function subscribeWindowState(
   });
 
   return () => {
+    if (resizeTimer) window.clearTimeout(resizeTimer);
     unlistenResize();
     unlistenFocus();
   };

@@ -312,6 +312,62 @@ async fn apply_pending_update(app: AppHandle, logs: State<'_, LogState>) -> Resu
     updater::apply_pending_update(&app, &logs)
 }
 
+static COMPACT_ANIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn animate_window_size(
+    window: &tauri::WebviewWindow,
+    start_w: f64,
+    start_h: f64,
+    end_w: f64,
+    end_h: f64,
+    duration_ms: u64,
+    seq: u64,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    if (end_w - start_w).abs() < 1.0 && (end_h - start_h).abs() < 1.0 {
+        let _ = window.set_size(tauri::LogicalSize::new(end_w, end_h));
+        return;
+    }
+
+    let start = Instant::now();
+    let total = duration_ms as f64;
+    let frame_step = Duration::from_micros(16_667); // 60 FPS
+    let mut last_w = start_w.round() as i32;
+    let mut last_h = start_h.round() as i32;
+
+    loop {
+        if COMPACT_ANIM_SEQ.load(Ordering::Acquire) != seq {
+            return;
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        let p = (elapsed / total).clamp(0.0, 1.0);
+        // Smooth cubic ease-out matching CSS var(--ease)
+        let eased = 1.0 - (1.0 - p).powi(3);
+
+        let cur_w = (start_w + (end_w - start_w) * eased).round();
+        let cur_h = (start_h + (end_h - start_h) * eased).round();
+        let iw = cur_w as i32;
+        let ih = cur_h as i32;
+
+        if iw != last_w || ih != last_h {
+            last_w = iw;
+            last_h = ih;
+            let _ = window.set_size(tauri::LogicalSize::new(cur_w, cur_h));
+        }
+
+        if p >= 1.0 {
+            break;
+        }
+        tokio::time::sleep(frame_step).await;
+    }
+
+    if COMPACT_ANIM_SEQ.load(Ordering::Acquire) == seq {
+        let _ = window.set_size(tauri::LogicalSize::new(end_w, end_h));
+    }
+}
+
 #[tauri::command]
 async fn set_compact_window(
     compact: bool,
@@ -319,6 +375,7 @@ async fn set_compact_window(
     prev_height: Option<f64>,
     window: tauri::WebviewWindow,
 ) -> Result<(f64, f64), String> {
+    let seq = COMPACT_ANIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
     let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
     let current = window
         .inner_size()
@@ -327,20 +384,28 @@ async fn set_compact_window(
 
     if compact {
         let mut saved = (920.0_f64, 690.0_f64);
-        if window.is_maximized().unwrap_or(false) {
+        let (start_w, start_h) = if window.is_maximized().unwrap_or(false) {
             let _ = window.unmaximize();
+            tokio::time::sleep(std::time::Duration::from_millis(32)).await;
+            window
+                .inner_size()
+                .map(|sz| (sz.width as f64 / scale, sz.height as f64 / scale))
+                .unwrap_or((920.0, 690.0))
         } else {
             saved = (current.0.round().max(800.0), current.1.round().max(600.0));
-        }
+            current
+        };
 
         let _ = window.set_min_size(Some(tauri::LogicalSize::new(340.0, 560.0)));
-        let _ = window.set_size(tauri::LogicalSize::new(368.0, 650.0));
+        animate_window_size(&window, start_w, start_h, 368.0, 650.0, 230, seq).await;
         Ok(saved)
     } else {
         let end_w = prev_width.unwrap_or(920.0).max(800.0);
         let end_h = prev_height.unwrap_or(690.0).max(600.0);
-        let _ = window.set_size(tauri::LogicalSize::new(end_w, end_h));
-        let _ = window.set_min_size(Some(tauri::LogicalSize::new(800.0, 600.0)));
+        animate_window_size(&window, current.0, current.1, end_w, end_h, 230, seq).await;
+        if COMPACT_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) == seq {
+            let _ = window.set_min_size(Some(tauri::LogicalSize::new(800.0, 600.0)));
+        }
         Ok((end_w, end_h))
     }
 }

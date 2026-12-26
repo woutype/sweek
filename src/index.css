@@ -177,11 +177,11 @@ body {
   border: none;
   border-top: 2px solid var(--border-top);
   border-bottom: 2px solid transparent;
+  backface-visibility: hidden;
   transition:
-    background-color 0.22s var(--ease),
-    border-color 0.22s var(--ease),
-    transform 0.22s var(--ease),
-    box-shadow 0.22s var(--ease),
+    background-color 0.2s var(--ease),
+    border-color 0.2s var(--ease),
+    transform 0.2s var(--ease),
     opacity 0.2s ease;
 }
 
@@ -218,13 +218,13 @@ html.light .glass-sheet {
   border-top: 2px solid var(--border-top);
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
+  backface-visibility: hidden;
   transition:
     transform 0.2s var(--ease),
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    color 0.2s ease,
-    box-shadow 0.2s ease,
-    opacity 0.2s ease;
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.18s ease;
 }
 
 .pill-control:hover:not(:disabled) {
@@ -249,11 +249,12 @@ html.light .glass-sheet {
   border-top: 2px solid rgba(139, 92, 246, 0.28);
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
+  backface-visibility: hidden;
   transition:
     transform 0.2s var(--ease),
-    background-color 0.2s ease,
-    color 0.2s ease,
-    opacity 0.2s ease;
+    background-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.18s ease;
 }
 
 .pill-soft-accent:hover:not(:disabled) {
@@ -262,7 +263,7 @@ html.light .glass-sheet {
 }
 
 .pill-soft-accent:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: translate3d(0, 0, 0) scale(0.97);
 }
 
 .pill-primary {
@@ -273,21 +274,20 @@ html.light .glass-sheet {
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
   box-shadow: 0 8px 24px rgba(139, 92, 246, 0.28);
+  backface-visibility: hidden;
   transition:
     transform 0.2s var(--ease),
-    background-color 0.2s ease,
-    box-shadow 0.2s ease,
-    opacity 0.2s ease;
+    background-color 0.18s ease,
+    opacity 0.18s ease;
 }
 
 .pill-primary:hover:not(:disabled) {
   transform: translate3d(0, -2px, 0);
   background-color: var(--accent-strong);
-  box-shadow: 0 10px 28px rgba(139, 92, 246, 0.4);
 }
 
 .pill-primary:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: translate3d(0, 0, 0) scale(0.97);
 }
 
 .pill-primary:disabled {
@@ -301,10 +301,10 @@ html.light .glass-sheet {
   border-top: 2px solid var(--border-top);
   border-bottom: 2px solid transparent;
   border-radius: var(--pill);
+  backface-visibility: hidden;
   transition:
-    background-color 0.22s var(--ease),
-    transform 0.22s var(--ease),
-    box-shadow 0.22s var(--ease);
+    background-color 0.2s var(--ease),
+    transform 0.2s var(--ease);
 }
 
 .pill-row:hover {
@@ -313,13 +313,13 @@ html.light .glass-sheet {
 
 /* Tactile button helper */
 .btn-tactile {
+  backface-visibility: hidden;
   transition:
     transform 0.2s var(--ease),
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    color 0.2s ease,
-    opacity 0.2s ease,
-    box-shadow 0.2s ease;
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.18s ease;
 }
 
 .btn-tactile:hover:not(:disabled) {
@@ -398,9 +398,8 @@ html.light .glass-sheet {
   border-top: 2px solid var(--border-top);
   overflow: hidden;
   transition:
-    background-color 0.24s var(--ease),
-    border-radius 0.28s var(--ease),
-    box-shadow 0.28s var(--ease);
+    background-color 0.2s var(--ease),
+    border-radius 0.24s var(--ease);
 }
 
 .custom-select-shell:hover {
@@ -492,15 +491,15 @@ html.light .custom-select.is-open .custom-select-shell {
   cursor: pointer;
   text-align: left;
   white-space: nowrap;
-  transform: translateY(-4px);
+  transform: translate3d(0, -4px, 0);
   transition:
-    transform 0.26s var(--ease),
+    transform 0.24s var(--ease),
     background-color 0.16s ease,
     color 0.16s ease;
 }
 
 .custom-select.is-open .custom-select-option {
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0);
 }
 
 .custom-select-option:hover {
@@ -546,12 +545,12 @@ html.light .segmented-thumb {
   box-shadow: 0 2px 8px rgba(20, 22, 29, 0.09);
 }
 
-/* ---------- Power Orb (Shlak Buzzer Ring aesthetic) ---------- */
+/* ---------- Power Orb (Shlak Buzzer Ring aesthetic, 60 FPS GPU-composited) ---------- */
 .orb-ring {
   border-radius: 50%;
   background-color: var(--bg-control);
   border-top: 2px solid var(--border-top-strong);
-  transition: background-color 0.3s var(--ease), transform 0.3s var(--spring);
+  transition: background-color 0.26s var(--ease), transform 0.28s var(--spring);
 }
 
 .orb-ring.is-connected {
@@ -560,28 +559,42 @@ html.light .segmented-thumb {
 }
 
 .orb-btn {
+  position: relative;
   border-radius: 50%;
   border: none;
   border-top: 2px solid rgba(255, 255, 255, 0.16);
+  backface-visibility: hidden;
   transition:
     transform 0.22s var(--spring),
-    box-shadow 0.28s ease,
-    background-color 0.25s ease,
-    color 0.22s ease;
+    background-color 0.22s ease,
+    color 0.2s ease;
 }
 
 .orb-btn:hover:not(:disabled) {
-  transform: translateY(-3px) scale(1.03);
+  transform: translate3d(0, -3px, 0) scale(1.03);
 }
 
 .orb-btn:active:not(:disabled) {
-  transform: scale(0.94);
+  transform: translate3d(0, 0, 0) scale(0.94);
 }
 
 .orb-btn.is-connected {
   background-color: var(--accent);
   color: #ffffff;
-  animation: orbBreath 2.8s ease-in-out infinite;
+  box-shadow: 0 10px 30px rgba(139, 92, 246, 0.36);
+}
+
+/* GPU-composited breathing glow (animates ONLY transform + opacity, zero box-shadow repaints) */
+.orb-btn.is-connected::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.45) 0%, rgba(139, 92, 246, 0) 70%);
+  pointer-events: none;
+  z-index: -1;
+  will-change: transform, opacity;
+  animation: orbBreathGpu 2.8s ease-in-out infinite;
 }
 
 .orb-btn.is-connected:hover:not(:disabled) {
@@ -611,10 +624,11 @@ html.light .orb-btn.is-idle {
 
 /* ---------- Brand badge spring hover ---------- */
 .brand-spring {
-  transition: transform 0.3s var(--spring);
+  backface-visibility: hidden;
+  transition: transform 0.28s var(--spring);
 }
 .brand-spring:hover {
-  transform: translateY(-2px) rotate(-5deg);
+  transform: translate3d(0, -2px, 0) rotate(-5deg);
 }
 
 /* ---------- Custom subtle scrollbar ---------- */
@@ -738,12 +752,14 @@ html.light .orb-btn.is-idle {
   100% { transform: scale(1); }
 }
 
-@keyframes orbBreath {
+@keyframes orbBreathGpu {
   0%, 100% {
-    box-shadow: 0 8px 28px rgba(139, 92, 246, 0.32);
+    transform: scale(0.95) translateZ(0);
+    opacity: 0.45;
   }
   50% {
-    box-shadow: 0 8px 46px rgba(139, 92, 246, 0.58);
+    transform: scale(1.16) translateZ(0);
+    opacity: 0.92;
   }
 }
 
@@ -802,32 +818,39 @@ html.light .orb-btn.is-idle {
 }
 
 .animate-tab-enter {
-  animation: tab-enter 0.34s var(--ease) backwards;
+  animation: tab-enter 0.32s var(--ease) backwards;
+  will-change: transform, opacity;
 }
 
 .animate-card-enter {
-  animation: card-enter 0.44s var(--ease) backwards;
+  animation: card-enter 0.42s var(--ease) backwards;
+  will-change: transform, opacity;
 }
 
 .animate-card-exit {
   animation: card-exit 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
   pointer-events: none;
 }
 
 .animate-backdrop-in {
-  animation: backdrop-in 0.22s ease both;
+  animation: backdrop-in 0.2s ease both;
+  will-change: opacity;
 }
 
 .animate-backdrop-out {
-  animation: backdrop-out 0.18s ease forwards;
+  animation: backdrop-out 0.16s ease forwards;
+  will-change: opacity;
 }
 
 .animate-modal-in {
-  animation: modal-in 0.28s var(--ease) both;
+  animation: modal-in 0.26s var(--ease) both;
+  will-change: transform, opacity;
 }
 
 .animate-modal-out {
-  animation: modal-out 0.18s ease forwards;
+  animation: modal-out 0.16s ease forwards;
+  will-change: transform, opacity;
 }
 
 .animate-menu-in {
@@ -877,7 +900,7 @@ html.light .orb-btn.is-idle {
   animation: shell-settle 0.24s var(--ease);
 }
 
-html.app-hidden .orb-btn.is-connected,
+html.app-hidden .orb-btn.is-connected::before,
 html.app-hidden .animate-pulse-ring,
 html.app-hidden .animate-orbit,
 html.app-hidden .animate-ping,
