@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -251,7 +251,26 @@ fn select_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        if portable {
+            assets
+                .iter()
+                .find(|a| a.name.to_lowercase().contains("macos") && a.name.ends_with(".zip"))
+                .or_else(|| assets.iter().find(|a| a.name.ends_with(".dmg")))
+        } else {
+            assets
+                .iter()
+                .find(|a| a.name.ends_with(".dmg"))
+                .or_else(|| {
+                    assets
+                        .iter()
+                        .find(|a| a.name.to_lowercase().contains("macos") && a.name.ends_with(".zip"))
+                })
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (assets, portable);
         None
@@ -624,14 +643,21 @@ pkexec dpkg -i "$deb" && rm -f "$deb" && nohup "$exe" >/dev/null 2>&1 &
 
     #[cfg(target_os = "windows")]
     {
+        let pid = std::process::id();
+
         if asset_name.ends_with(".exe") {
             let current = std::env::current_exe()
                 .map(|p| ps_quote(&p.display().to_string()))
                 .unwrap_or_default();
             let ps_script = format!(
-                "Start-Sleep -Seconds 1; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; $exe = '{}'; if (-not $exe -or -not (Test-Path $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; if (Test-Path $exe) {{ Start-Process $exe }}",
-                ps_quote(&file_path.display().to_string()),
-                current
+                "$i = 0; while ($i -lt 50 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
+                 Start-Process -FilePath '{inst}' -ArgumentList '/S' -Wait; \
+                 Remove-Item -Force '{inst}' -ErrorAction SilentlyContinue; \
+                 $exe = '{cur}'; if (-not $exe -or -not (Test-Path $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; \
+                 if (Test-Path $exe) {{ Start-Process -FilePath $exe }}",
+                pid = pid,
+                inst = ps_quote(&file_path.display().to_string()),
+                cur = current
             );
             Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
@@ -653,12 +679,14 @@ pkexec dpkg -i "$deb" && rm -f "$deb" && nohup "$exe" >/dev/null 2>&1 &
                 .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-extracted"));
 
             let ps_script = format!(
-                "Start-Sleep -Seconds 2; \
+                "$i = 0; while ($i -lt 50 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
                  if (Test-Path '{ext}') {{ Remove-Item -Recurse -Force '{ext}' }}; \
                  Expand-Archive -Path '{zip}' -DestinationPath '{ext}' -Force; \
                  Get-ChildItem -Path '{ext}' -Force | ForEach-Object {{ Copy-Item -Path $_.FullName -Destination '{dst}' -Recurse -Force }}; \
                  Remove-Item -Recurse -Force '{ext}' -ErrorAction SilentlyContinue; \
+                 Remove-Item -Force '{zip}' -ErrorAction SilentlyContinue; \
                  Start-Process -FilePath '{exe}'",
+                pid = pid,
                 ext = ps_quote(&extract_dir.display().to_string()),
                 zip = ps_quote(&file_path.display().to_string()),
                 dst = ps_quote(&install_dir.display().to_string()),
@@ -676,10 +704,101 @@ pkexec dpkg -i "$deb" && rm -f "$deb" && nohup "$exe" >/dev/null 2>&1 &
         Err(format!("Неподдерживаемый формат обновления: {asset_name}"))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        let pid_str = std::process::id().to_string();
+        let current_app = std::env::current_exe()
+            .ok()
+            .and_then(|exe| {
+                exe.ancestors()
+                    .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| PathBuf::from("/Applications/Sweek.app"));
+
+        if asset_name.ends_with(".zip") {
+            let extract_dir = file_path
+                .parent()
+                .map(|p| p.join("extracted"))
+                .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-extracted"));
+            let script = r#"
+old_pid="$1"
+zip="$2"
+ext="$3"
+dst_app="$4"
+i=0
+while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
+rm -rf "$ext" && mkdir -p "$ext"
+ditto -x -k "$zip" "$ext" || exit 1
+new_app="$(find "$ext" -maxdepth 3 -name 'Sweek.app' -type d | head -n 1)"
+if [ -n "$new_app" ] && [ -w "$(dirname "$dst_app")" ]; then
+  rm -rf "$dst_app" && ditto "$new_app" "$dst_app"
+  rm -rf "$ext" "$zip"
+  open -n "$dst_app"
+else
+  open "$zip"
+fi
+"#;
+            Command::new("sh")
+                .args(["-c", script, "sweek-macos-zip-update", &pid_str])
+                .arg(file_path)
+                .arg(&extract_dir)
+                .arg(&current_app)
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить обновление macOS ZIP: {e}"))?;
+            return Ok(());
+        }
+
+        if asset_name.ends_with(".dmg") {
+            let mount_dir = file_path
+                .parent()
+                .map(|p| p.join("mnt"))
+                .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-mnt"));
+            let script = r#"
+old_pid="$1"
+dmg="$2"
+mnt="$3"
+dst_app="$4"
+i=0
+while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+  sleep 0.1
+  i=$((i + 1))
+done
+if [ -w "$(dirname "$dst_app")" ]; then
+  mkdir -p "$mnt"
+  if hdiutil attach "$dmg" -nobrowse -quiet -mountpoint "$mnt"; then
+    if [ -d "$mnt/Sweek.app" ]; then
+      rm -rf "$dst_app" && ditto "$mnt/Sweek.app" "$dst_app"
+      hdiutil detach "$mnt" -quiet || true
+      rm -rf "$mnt" "$dmg"
+      open -n "$dst_app"
+      exit 0
+    fi
+    hdiutil detach "$mnt" -quiet || true
+  fi
+fi
+open "$dmg"
+"#;
+            Command::new("sh")
+                .args(["-c", script, "sweek-macos-dmg-update", &pid_str])
+                .arg(file_path)
+                .arg(&mount_dir)
+                .arg(&current_app)
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить обновление macOS DMG: {e}"))?;
+            return Ok(());
+        }
+
+        Err(format!("Неподдерживаемый формат обновления: {asset_name}"))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = (file_path, asset_name);
-        Err("Автообновление поддерживается на Linux и Windows".to_string())
+        Err("Автообновление поддерживается на Linux, Windows и macOS".to_string())
     }
 }
 

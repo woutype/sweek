@@ -872,7 +872,6 @@ const HUD_HEIGHT: f64 = 88.0;
 
 fn ensure_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(win) = app.get_webview_window("hud") {
-        let _ = win.set_ignore_cursor_events(true);
         return Ok(win);
     }
 
@@ -894,7 +893,6 @@ fn ensure_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     .build()
     .map_err(|e| format!("Не удалось создать HUD-окно: {e}"))?;
 
-    let _ = win.set_ignore_cursor_events(true);
     Ok(win)
 }
 
@@ -944,7 +942,6 @@ async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<()
     let hud = ensure_hud_window(&app)?;
 
     position_hud_window(&app, &hud, &payload.position);
-    let _ = hud.set_ignore_cursor_events(true);
 
     // Give a freshly created webview a short beat to mount its React event listener
     if !had_window {
@@ -962,6 +959,22 @@ async fn show_hud_notification(payload: HudPayload, app: AppHandle) -> Result<()
         }
     }
     let _ = hud.show();
+
+    // IMPORTANT (Linux / tao 0.38): set_ignore_cursor_events(true) panics with SIGABRT
+    // if called on an unrealized/hidden GTK window. Always call it strictly AFTER hud.show().
+    #[cfg(target_os = "linux")]
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) == seq
+            && hud.is_visible().unwrap_or(false)
+        {
+            let _ = hud.set_ignore_cursor_events(true);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = hud.set_ignore_cursor_events(true);
+    }
 
     if !payload.preview {
         let stay_ms = if payload.loading {
