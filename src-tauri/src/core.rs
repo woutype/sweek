@@ -1657,6 +1657,11 @@ pub fn build_singbox_config_with_iface_and_secret(
             "protocol": "quic",
             "action": "reject"
         }));
+        route_rules.push(json!({
+            "network": "udp",
+            "port": 443,
+            "action": "reject"
+        }));
     }
     // Always keep loopback traffic direct, even in global mode with lan_bypass disabled.
     route_rules.push(json!({
@@ -1885,6 +1890,8 @@ mod tests {
         assert_eq!(cfg_socks["outbounds"][0]["server"], "2001:db8::1");
         assert_eq!(cfg_socks["dns"]["strategy"], "ipv4_only");
         assert_eq!(cfg_socks["route"]["find_process"], true);
+        let socks_rules = cfg_socks["route"]["rules"].as_array().expect("socks rules");
+        assert!(socks_rules.iter().any(|r| r["network"] == "udp" && r["port"] == 443 && r["action"] == "reject"));
         assert_eq!(cfg_socks["experimental"]["clash_api"]["secret"], "sec123");
         assert_eq!(
             cfg_socks["inbounds"][1]["address"],
