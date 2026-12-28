@@ -10,7 +10,48 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    name: Verify (tsc, tests, clippy, audit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Fetch sing-box sidecar (Linux)
+        run: python3 scripts/fetch-sing-box.py
+
+      - name: Frontend checks & build
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run test:parser
+          npm run build
+          npm audit --audit-level=high
+
+      - name: Rust clippy & tests
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+
   build-linux:
+    needs: verify
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +94,7 @@ jobs:
           path: release-files/*
 
   build-windows:
+    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +137,7 @@ jobs:
           path: release-files/*
 
   build-macos:
+    needs: verify
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -132,13 +175,14 @@ jobs:
           path: release-files/*
 
   publish-release:
-    needs: [build-linux, build-windows, build-macos]
+    needs: [verify, build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     if: >-
       always() &&
       startsWith(github.ref, 'refs/tags/v') &&
+      needs.verify.result == 'success' &&
       needs.build-linux.result == 'success' &&
       needs.build-windows.result == 'success'
     steps:
