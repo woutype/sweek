@@ -61,6 +61,9 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            capture_mode: "system_proxy".to_string(),
+            #[cfg(not(target_os = "macos"))]
             capture_mode: "tun".to_string(),
             routing_mode: "rule".to_string(),
             local_port: 10811,

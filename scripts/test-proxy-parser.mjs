@@ -36,7 +36,9 @@ function test(name, fn) {
 try {
   const {
     parseSingleProxy,
+    parseSingleProxyDetailed,
     parseProxyInput,
+    parseProxyInputDetailed,
     isSubscriptionUrl,
     parseRuleEntries,
     stripIpv6Brackets,
@@ -149,6 +151,78 @@ try {
     assert.equal(p.port, 64113);
     assert.equal(p.username, "myuser");
     assert.equal(p.password, "p@ss:123:456");
+
+    const p2 = parseSingleProxy("187.15.62.229:64113:myuser:p@ss:123");
+    assert.ok(p2);
+    assert.equal(p2.host, "187.15.62.229");
+    assert.equal(p2.port, 64113);
+    assert.equal(p2.username, "myuser");
+    assert.equal(p2.password, "p@ss:123");
+  });
+
+  test("user:pass@host:port disambiguates passwords containing digits and colons", () => {
+    const p = parseSingleProxy("myuser:1234:pass@1.2.3.4:1080");
+    assert.ok(p);
+    assert.equal(p.protocol, "socks5");
+    assert.equal(p.host, "1.2.3.4");
+    assert.equal(p.port, 1080);
+    assert.equal(p.username, "myuser");
+    assert.equal(p.password, "1234:pass");
+
+    const pDot = parseSingleProxy("user.name:1234:pass@1.2.3.4:1080");
+    assert.ok(pDot);
+    assert.equal(pDot.host, "1.2.3.4");
+    assert.equal(pDot.port, 1080);
+    assert.equal(pDot.username, "user.name");
+    assert.equal(pDot.password, "1234:pass");
+
+    const pV6 = parseSingleProxy("myuser:1234:pass@[2001:db8::1]:1080");
+    assert.ok(pV6);
+    assert.equal(pV6.host, "2001:db8::1");
+    assert.equal(pV6.port, 1080);
+    assert.equal(pV6.username, "myuser");
+    assert.equal(pV6.password, "1234:pass");
+  });
+
+  test("Rejects unsupported transports explicitly instead of downgrading to tcp", () => {
+    for (const tr of ["xhttp", "splithttp", "httpupgrade", "kcp", "mkcp", "quic"]) {
+      const vless = `vless://11111111-1111-1111-1111-111111111111@example.com:443?type=${tr}&security=tls#X`;
+      assert.equal(parseSingleProxy(vless), null);
+      const vlessDet = parseSingleProxyDetailed(vless);
+      assert.equal(vlessDet.item, null);
+      assert.ok(vlessDet.error && vlessDet.error.includes(tr));
+
+      const trojan = `trojan://secret@example.com:443?type=${tr}#T`;
+      assert.equal(parseSingleProxy(trojan), null);
+      const trojanDet = parseSingleProxyDetailed(trojan);
+      assert.equal(trojanDet.item, null);
+      assert.ok(trojanDet.error && trojanDet.error.includes(tr));
+
+      const vmessPayload = Buffer.from(
+        JSON.stringify({
+          add: "example.com",
+          port: 443,
+          id: "33333333-3333-3333-3333-333333333333",
+          net: tr,
+          tls: "tls",
+        }),
+        "utf8"
+      ).toString("base64");
+      const vmessDet = parseProxyInputDetailed(`vmess://${vmessPayload}`);
+      assert.equal(vmessDet.items.length, 0);
+      assert.equal(vmessDet.errors.length, 1);
+      assert.ok(vmessDet.errors[0].includes(tr));
+    }
+  });
+
+  test("Shadowsocks ?plugin=... surfaces explicit warning in detailed parser", () => {
+    const userInfo = Buffer.from("aes-256-gcm:sec?ret=123", "utf8").toString("base64");
+    const res = parseProxyInputDetailed(`ss://${userInfo}@198.51.100.7:8388/?plugin=obfs#SS%20PL`);
+    assert.equal(res.items.length, 1);
+    assert.equal(res.items[0].name, "SS PL");
+    assert.equal(res.errors.length, 0);
+    assert.equal(res.warnings.length, 1);
+    assert.ok(res.warnings[0].includes("obfs"));
   });
 
   test("IPv6 bracketed host:port:user:pass parses cleanly", () => {

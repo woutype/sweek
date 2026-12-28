@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { HudPosition } from "../types";
 import type { HudPayload } from "../utils/tauri";
@@ -33,6 +34,7 @@ function getAlignClass(position: HudPosition, overlay: boolean): string {
 export function HudOverlay() {
   const [payload, setPayload] = useState<HudPayload | null>(null);
   const [visible, setVisible] = useState(false);
+  const [disableTransition, setDisableTransition] = useState(false);
 
   useEffect(() => {
     document.documentElement.style.background = "transparent";
@@ -58,8 +60,8 @@ export function HudOverlay() {
       }
     };
 
-    void listen<HudPayload>("hud-show", (event) => {
-      const next = event.payload;
+    const applyHudPayload = (next: HudPayload) => {
+      if (disposed) return;
       const isLight = next.theme === "light";
       document.documentElement.classList.toggle("light", isLight);
       document.documentElement.classList.toggle("dark", !isLight);
@@ -71,33 +73,56 @@ export function HudOverlay() {
       currentPos = nextPos;
       currentPreview = next.preview;
       cancelPendingRafs();
-      setPayload(next);
 
       if (morphInPlace) {
+        setDisableTransition(false);
+        setPayload(next);
         setVisible(true);
         return;
       }
 
-      // Reset to off-screen first if newly showing or changing position, then slide in on next frame
+      // Reset to off-screen without transition on the reset frame if showing or changing position,
+      // then re-enable transition and slide in from the new edge.
       isCurrentlyVisible = false;
+      setDisableTransition(true);
       setVisible(false);
+      setPayload(next);
       raf1 = window.requestAnimationFrame(() => {
         raf1 = 0;
         raf2 = window.requestAnimationFrame(() => {
           raf2 = 0;
           if (!disposed) {
             isCurrentlyVisible = true;
+            setDisableTransition(false);
             setVisible(true);
           }
         });
       });
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenShow = fn;
-    });
+    };
+
+    void (async () => {
+      try {
+        const fn = await listen<HudPayload>("hud-show", (event) => {
+          applyHudPayload(event.payload);
+        });
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlistenShow = fn;
+
+        const pending = await invoke<HudPayload | null>("hud_take_pending");
+        if (!disposed && pending) {
+          applyHudPayload(pending);
+        }
+      } catch {
+        // ignore outside Tauri runtime
+      }
+    })();
 
     void listen("hud-hide", () => {
       cancelPendingRafs();
+      setDisableTransition(false);
       isCurrentlyVisible = false;
       setVisible(false);
     }).then((fn) => {
@@ -146,7 +171,9 @@ export function HudOverlay() {
             : "0 6px 16px rgba(0, 0, 0, 0.38)",
           transform: visible ? "translate3d(0, 0, 0) scale(1)" : getHiddenTransform(pos),
           opacity: visible ? (isPreview ? 0.62 : 1) : 0,
-          transition: `transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${opacityMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+          transition: disableTransition
+            ? "none"
+            : `transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${opacityMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
           willChange: "transform, opacity",
         }}
         className="rounded-full pl-3.5 pr-3 py-2.5 flex items-center gap-2.5 max-w-[408px]"

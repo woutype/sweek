@@ -17,6 +17,7 @@ interface SettingsProps {
   onShowToast: (msg: string, type?: "success" | "error" | "info") => void;
   updateProgress: UpdateProgress | null;
   onApplyPendingUpdate: () => void;
+  onDismissUpdate?: () => void;
 }
 
 const DNS_OPTIONS: { value: DnsServer; label: string }[] = [
@@ -112,6 +113,7 @@ export function Settings({
   onShowToast,
   updateProgress,
   onApplyPendingUpdate,
+  onDismissUpdate,
 }: SettingsProps) {
   const [hudModalOpen, setHudModalOpen] = useState(false);
   const [hudOriginRect, setHudOriginRect] = useState<DOMRect | null>(null);
@@ -360,17 +362,30 @@ export function Settings({
                       ? `Обновление v${updateProgress.version}`
                       : "Обновление Sweek"}
                   </span>
-                  <span
-                    className={`font-num font-bold shrink-0 ${
-                      updateProgress.stage === "error"
-                        ? "text-[var(--danger)]"
-                        : updateProgress.percent >= 100
-                          ? "text-[var(--success)]"
-                          : "text-[var(--accent)]"
-                    }`}
-                  >
-                    {updateProgress.percent}%
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`font-num font-bold ${
+                        updateProgress.stage === "error"
+                          ? "text-[var(--danger)]"
+                          : updateProgress.percent >= 100
+                            ? "text-[var(--success)]"
+                            : "text-[var(--accent)]"
+                      }`}
+                    >
+                      {updateProgress.percent}%
+                    </span>
+                    {updateProgress.stage === "error" && onDismissUpdate && (
+                      <button
+                        type="button"
+                        onClick={onDismissUpdate}
+                        aria-label="Закрыть"
+                        title="Закрыть"
+                        className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-[background-color,color,transform] cursor-pointer"
+                      >
+                        <CloseIcon className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div
                   style={{ backgroundColor: "var(--bg-control)" }}

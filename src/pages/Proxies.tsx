@@ -40,13 +40,23 @@ export function Proxies({
   const [menuClosingId, setMenuClosingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const menuTimerRef = useRef<number | null>(null);
-  const deleteTimersRef = useRef<number[]>([]);
+  const deleteTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingDeleteIdsRef = useRef<Set<string>>(new Set());
+  const onDeleteProxyRef = useRef(onDeleteProxy);
+  onDeleteProxyRef.current = onDeleteProxy;
 
   useEffect(() => {
     return () => {
       if (menuTimerRef.current) window.clearTimeout(menuTimerRef.current);
-      for (const t of deleteTimersRef.current) window.clearTimeout(t);
-      deleteTimersRef.current = [];
+      for (const t of deleteTimersRef.current.values()) window.clearTimeout(t);
+      deleteTimersRef.current.clear();
+      if (pendingDeleteIdsRef.current.size > 0) {
+        const pendingIds = Array.from(pendingDeleteIdsRef.current);
+        pendingDeleteIdsRef.current.clear();
+        for (const id of pendingIds) {
+          onDeleteProxyRef.current(id);
+        }
+      }
     };
   }, []);
 
@@ -81,17 +91,20 @@ export function Proxies({
 
   const handleAnimatedDelete = (id: string) => {
     closeContextMenu();
+    if (pendingDeleteIdsRef.current.has(id)) return;
+    pendingDeleteIdsRef.current.add(id);
     setDeletingIds((prev) => ({ ...prev, [id]: true }));
     const t = window.setTimeout(() => {
-      deleteTimersRef.current = deleteTimersRef.current.filter((tid) => tid !== t);
-      onDeleteProxy(id);
+      deleteTimersRef.current.delete(id);
+      pendingDeleteIdsRef.current.delete(id);
+      onDeleteProxyRef.current(id);
       setDeletingIds((prev) => {
         const copy = { ...prev };
         delete copy[id];
         return copy;
       });
     }, 175);
-    deleteTimersRef.current.push(t);
+    deleteTimersRef.current.set(id, t);
   };
 
   return (

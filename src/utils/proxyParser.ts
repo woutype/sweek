@@ -142,12 +142,34 @@ export function isSubscriptionUrl(rawLine: string): boolean {
   }
 }
 
-function normalizeTransport(raw?: string | null): ProxyItem["transport"] {
-  const v = (raw || "").toLowerCase();
-  if (v === "ws" || v === "websocket") return "ws";
-  if (v === "grpc") return "grpc";
-  if (v === "http" || v === "h2") return "http";
-  return "tcp";
+function normalizeTransport(
+  raw?: string | null
+):
+  | { transport: ProxyItem["transport"]; unsupported?: undefined }
+  | { transport?: undefined; unsupported: string } {
+  const trimmed = (raw || "").trim();
+  const v = trimmed.toLowerCase();
+  if (!v || v === "tcp") return { transport: "tcp" };
+  if (v === "ws" || v === "websocket") return { transport: "ws" };
+  if (v === "grpc") return { transport: "grpc" };
+  if (v === "http" || v === "h2") return { transport: "http" };
+  return { unsupported: trimmed };
+}
+
+function unsupportedTransportError(transport: string): string {
+  return `Неподдерживаемый транспорт "${transport}" (поддерживаются: tcp, ws, grpc, http)`;
+}
+
+export interface ParseSingleProxyResult {
+  item: Omit<ProxyItem, "id"> | null;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface ParseProxyInputResult {
+  items: ProxyItem[];
+  warnings: string[];
+  errors: string[];
 }
 
 function normalizeSecurity(raw?: string | null, fallback: ProxyItem["security"] = "none"): ProxyItem["security"] {
@@ -158,48 +180,56 @@ function normalizeSecurity(raw?: string | null, fallback: ProxyItem["security"] 
   return fallback;
 }
 
-function parseVlessUri(line: string, fallbackName?: string): Omit<ProxyItem, "id"> | null {
+function parseVlessUri(line: string, fallbackName?: string): ParseSingleProxyResult {
   try {
     const normalized = line.replace(/^vless:\/\//i, "sweek://");
     const url = new URL(normalized);
     const host = uriHost(url.hostname);
     const port = url.port !== "" ? parsePortStrict(url.port) : 443;
     const uuid = decodeURIComponentSafe(url.username || "").trim();
-    if (!host || !uuid || port === null) return null;
+    if (!host || !uuid || port === null) return { item: null, warnings: [], error: null };
 
     const q = parseQueryRaw(url.search);
     const hashName = url.hash ? decodeURIComponentSafe(url.hash.slice(1)).trim() : "";
     const security = normalizeSecurity(q.get("security"), q.get("pbk") ? "reality" : "none");
-    const transport = normalizeTransport(q.get("type"));
+    const trResult = normalizeTransport(q.get("type"));
+    if (trResult.unsupported) {
+      return { item: null, warnings: [], error: unsupportedTransportError(trResult.unsupported) };
+    }
+    const transport = trResult.transport;
     const path =
       transport === "grpc"
         ? q.get("serviceName") || q.get("path") || undefined
         : q.get("path") || q.get("serviceName") || undefined;
 
     return {
-      name: fallbackName?.trim() || hashName || `VLESS ${host}`,
-      protocol: "vless",
-      host,
-      port,
-      uuid,
-      security,
-      sni: q.get("sni") || q.get("serverName") || undefined,
-      fingerprint: q.get("fp") || undefined,
-      flow: q.get("flow") || undefined,
-      publicKey: q.get("pbk") || undefined,
-      shortId: q.get("sid") || undefined,
-      transport,
-      path,
-      hostHeader: q.get("host") || undefined,
-      alpn: q.get("alpn") || undefined,
-      insecure: parseInsecureParam(q),
+      item: {
+        name: fallbackName?.trim() || hashName || `VLESS ${host}`,
+        protocol: "vless",
+        host,
+        port,
+        uuid,
+        security,
+        sni: q.get("sni") || q.get("serverName") || undefined,
+        fingerprint: q.get("fp") || undefined,
+        flow: q.get("flow") || undefined,
+        publicKey: q.get("pbk") || undefined,
+        shortId: q.get("sid") || undefined,
+        transport,
+        path,
+        hostHeader: q.get("host") || undefined,
+        alpn: q.get("alpn") || undefined,
+        insecure: parseInsecureParam(q),
+      },
+      warnings: [],
+      error: null,
     };
   } catch {
-    return null;
+    return { item: null, warnings: [], error: null };
   }
 }
 
-function parseVmessUri(line: string, fallbackName?: string): Omit<ProxyItem, "id"> | null {
+function parseVmessUri(line: string, fallbackName?: string): ParseSingleProxyResult {
   let payload = line.replace(/^vmess:\/\//i, "").trim();
   let hashName = "";
   const hashIdx = payload.indexOf("#");
@@ -213,45 +243,53 @@ function parseVmessUri(line: string, fallbackName?: string): Omit<ProxyItem, "id
   }
 
   const decoded = decodeBase64Safe(payload);
-  if (!decoded) return null;
+  if (!decoded) return { item: null, warnings: [], error: null };
   try {
     const obj = JSON.parse(decoded) as Record<string, unknown>;
     const host = stripIpv6Brackets(String(obj.add || obj.host || "").trim().toLowerCase());
     const port = parsePortStrict(String(obj.port ?? ""));
     const uuid = String(obj.id || "").trim();
-    if (!host || !uuid || port === null) return null;
+    if (!host || !uuid || port === null) return { item: null, warnings: [], error: null };
 
     const ps = String(obj.ps || "").trim();
     const tlsVal = String(obj.tls || "").toLowerCase();
     const security: ProxyItem["security"] =
       tlsVal === "tls" || tlsVal === "1" || tlsVal === "true" ? "tls" : "none";
-    const transport = normalizeTransport(String(obj.net || "tcp"));
+    const trResult = normalizeTransport(obj.net == null ? "" : String(obj.net));
+    if (trResult.unsupported) {
+      return { item: null, warnings: [], error: unsupportedTransportError(trResult.unsupported) };
+    }
+    const transport = trResult.transport;
     const rawPath =
       transport === "grpc"
         ? String(obj.serviceName || obj.path || "")
         : String(obj.path || obj.serviceName || "");
 
     return {
-      name: fallbackName?.trim() || ps || hashName || `VMess ${host}`,
-      protocol: "vmess",
-      host,
-      port,
-      uuid,
-      method: String(obj.scy || "auto"),
-      security,
-      sni: String(obj.sni || obj.host || "").trim() || undefined,
-      fingerprint: String(obj.fp || "").trim() || undefined,
-      transport,
-      path: rawPath.trim() || undefined,
-      hostHeader: String(obj.host || "").trim() || undefined,
-      alpn: String(obj.alpn || "").trim() || undefined,
+      item: {
+        name: fallbackName?.trim() || ps || hashName || `VMess ${host}`,
+        protocol: "vmess",
+        host,
+        port,
+        uuid,
+        method: String(obj.scy || "auto"),
+        security,
+        sni: String(obj.sni || obj.host || "").trim() || undefined,
+        fingerprint: String(obj.fp || "").trim() || undefined,
+        transport,
+        path: rawPath.trim() || undefined,
+        hostHeader: String(obj.host || "").trim() || undefined,
+        alpn: String(obj.alpn || "").trim() || undefined,
+      },
+      warnings: [],
+      error: null,
     };
   } catch {
-    return null;
+    return { item: null, warnings: [], error: null };
   }
 }
 
-function parseTrojanUri(line: string, fallbackName?: string): Omit<ProxyItem, "id"> | null {
+function parseTrojanUri(line: string, fallbackName?: string): ParseSingleProxyResult {
   try {
     const normalized = line.replace(/^trojan:\/\//i, "sweek://");
     const url = new URL(normalized);
@@ -260,40 +298,48 @@ function parseTrojanUri(line: string, fallbackName?: string): Omit<ProxyItem, "i
     const rawUser = decodeURIComponentSafe(url.username || "");
     const rawPass = decodeURIComponentSafe(url.password || "");
     const password = url.password ? `${rawUser}:${rawPass}` : rawUser;
-    if (!host || !password.trim() || port === null) return null;
+    if (!host || !password.trim() || port === null) return { item: null, warnings: [], error: null };
 
     const q = parseQueryRaw(url.search);
     const hashName = url.hash ? decodeURIComponentSafe(url.hash.slice(1)).trim() : "";
     const security = normalizeSecurity(q.get("security"), q.get("pbk") ? "reality" : "tls");
-    const transport = normalizeTransport(q.get("type"));
+    const trResult = normalizeTransport(q.get("type"));
+    if (trResult.unsupported) {
+      return { item: null, warnings: [], error: unsupportedTransportError(trResult.unsupported) };
+    }
+    const transport = trResult.transport;
     const path =
       transport === "grpc"
         ? q.get("serviceName") || q.get("path") || undefined
         : q.get("path") || q.get("serviceName") || undefined;
 
     return {
-      name: fallbackName?.trim() || hashName || `Trojan ${host}`,
-      protocol: "trojan",
-      host,
-      port,
-      password,
-      security,
-      sni: q.get("sni") || q.get("peer") || undefined,
-      fingerprint: q.get("fp") || undefined,
-      publicKey: q.get("pbk") || undefined,
-      shortId: q.get("sid") || undefined,
-      transport,
-      path,
-      hostHeader: q.get("host") || undefined,
-      alpn: q.get("alpn") || undefined,
-      insecure: parseInsecureParam(q),
+      item: {
+        name: fallbackName?.trim() || hashName || `Trojan ${host}`,
+        protocol: "trojan",
+        host,
+        port,
+        password,
+        security,
+        sni: q.get("sni") || q.get("peer") || undefined,
+        fingerprint: q.get("fp") || undefined,
+        publicKey: q.get("pbk") || undefined,
+        shortId: q.get("sid") || undefined,
+        transport,
+        path,
+        hostHeader: q.get("host") || undefined,
+        alpn: q.get("alpn") || undefined,
+        insecure: parseInsecureParam(q),
+      },
+      warnings: [],
+      error: null,
     };
   } catch {
-    return null;
+    return { item: null, warnings: [], error: null };
   }
 }
 
-function parseShadowsocksUri(line: string, fallbackName?: string): Omit<ProxyItem, "id"> | null {
+function parseShadowsocksUri(line: string, fallbackName?: string): ParseSingleProxyResult {
   try {
     let body = line.replace(/^ss:\/\//i, "").trim();
     let hashName = "";
@@ -307,6 +353,7 @@ function parseShadowsocksUri(line: string, fallbackName?: string): Omit<ProxyIte
     let password = "";
     let host = "";
     let port: number | null = null;
+    let queryPart = "";
 
     if (body.includes("@")) {
       const atIdx = body.lastIndexOf("@");
@@ -314,6 +361,7 @@ function parseShadowsocksUri(line: string, fallbackName?: string): Omit<ProxyIte
       let addrPart = body.slice(atIdx + 1);
       const queryIdx = addrPart.indexOf("?");
       if (queryIdx >= 0) {
+        queryPart = addrPart.slice(queryIdx);
         addrPart = addrPart.slice(0, queryIdx);
       }
       addrPart = addrPart.replace(/\/+$/, "");
@@ -323,48 +371,65 @@ function parseShadowsocksUri(line: string, fallbackName?: string): Omit<ProxyIte
         ? decodedUserPart
         : decodeBase64Safe(decodedUserPart) || decodedUserPart;
       const colonIdx = decodedUser.indexOf(":");
-      if (colonIdx <= 0) return null;
+      if (colonIdx <= 0) return { item: null, warnings: [], error: null };
       method = decodedUser.slice(0, colonIdx).trim();
       password = decodedUser.slice(colonIdx + 1);
 
       const hp = parseHostPort(addrPart);
-      if (!hp) return null;
+      if (!hp) return { item: null, warnings: [], error: null };
       host = hp.host;
       port = hp.port;
     } else {
       const queryIdx = body.indexOf("?");
       if (queryIdx >= 0) {
+        queryPart = body.slice(queryIdx);
         body = body.slice(0, queryIdx);
       }
       body = body.replace(/\/+$/, "");
       const decoded = decodeBase64Safe(body);
-      if (!decoded || !decoded.includes("@")) return null;
+      if (!decoded || !decoded.includes("@")) return { item: null, warnings: [], error: null };
       const atIdx = decoded.lastIndexOf("@");
       const creds = decoded.slice(0, atIdx);
       const addr = decoded.slice(atIdx + 1).replace(/\/+$/, "");
       const colonIdx = creds.indexOf(":");
-      if (colonIdx <= 0) return null;
+      if (colonIdx <= 0) return { item: null, warnings: [], error: null };
       method = creds.slice(0, colonIdx).trim();
       password = creds.slice(colonIdx + 1);
 
       const hp = parseHostPort(addr);
-      if (!hp) return null;
+      if (!hp) return { item: null, warnings: [], error: null };
       host = hp.host;
       port = hp.port;
     }
 
-    if (!method || !host || port === null) return null;
+    if (!method || !host || port === null) return { item: null, warnings: [], error: null };
+
+    const warnings: string[] = [];
+    if (queryPart) {
+      const q = parseQueryRaw(queryPart);
+      const pluginRaw = (q.get("plugin") ?? "").trim();
+      if (pluginRaw) {
+        const pluginName = pluginRaw.split(";")[0].trim() || pluginRaw;
+        warnings.push(
+          `Shadowsocks-плагин "${pluginName}" не поддерживается и будет проигнорирован`
+        );
+      }
+    }
 
     return {
-      name: fallbackName?.trim() || hashName || `SS ${host}`,
-      protocol: "shadowsocks",
-      host,
-      port,
-      method,
-      password,
+      item: {
+        name: fallbackName?.trim() || hashName || `SS ${host}`,
+        protocol: "shadowsocks",
+        host,
+        port,
+        method,
+        password,
+      },
+      warnings,
+      error: null,
     };
   } catch {
-    return null;
+    return { item: null, warnings: [], error: null };
   }
 }
 
@@ -377,12 +442,19 @@ function parseShadowsocksUri(line: string, fallbackName?: string): Omit<ProxyIte
  * - user:pass@host:port
  * - host:port
  */
-export function parseSingleProxy(
+function isDottedOrIpHost(host: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+  return host.includes(".") && !host.startsWith(".") && !host.endsWith(".");
+}
+
+export function parseSingleProxyDetailed(
   rawLine: string,
   fallbackName?: string
-): Omit<ProxyItem, "id"> | null {
+): ParseSingleProxyResult {
   const line = rawLine.replace(/^\uFEFF/, "").trim();
-  if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith(";")) return null;
+  if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith(";")) {
+    return { item: null, warnings: [], error: null };
+  }
 
   if (/^vless:\/\//i.test(line)) return parseVlessUri(line, fallbackName);
   if (/^vmess:\/\//i.test(line)) return parseVmessUri(line, fallbackName);
@@ -391,7 +463,7 @@ export function parseSingleProxy(
 
   // URI schemes: socks5://, socks://, http://, https://
   if (/^(socks5?h?|https?):\/\//i.test(line)) {
-    if (isSubscriptionUrl(line)) return null;
+    if (isSubscriptionUrl(line)) return { item: null, warnings: [], error: null };
     try {
       const isHttp = /^https?:\/\//i.test(line);
       const isHttps = /^https:\/\//i.test(line);
@@ -407,7 +479,7 @@ export function parseSingleProxy(
             : isHttp
               ? 80
               : null;
-      if (!host || port === null) return null;
+      if (!host || port === null) return { item: null, warnings: [], error: null };
 
       let username = url.username ? decodeURIComponentSafe(url.username) : undefined;
       let password = url.password ? decodeURIComponentSafe(url.password) : undefined;
@@ -424,16 +496,20 @@ export function parseSingleProxy(
       const name = fallbackName?.trim() || hashName || `${host}:${port}`;
 
       return {
-        name,
-        protocol,
-        host,
-        port,
-        username,
-        password,
-        security: isHttps ? "tls" : undefined,
+        item: {
+          name,
+          protocol,
+          host,
+          port,
+          username,
+          password,
+          security: isHttps ? "tls" : undefined,
+        },
+        warnings: [],
+        error: null,
       };
     } catch {
-      return null;
+      return { item: null, warnings: [], error: null };
     }
   }
 
@@ -453,94 +529,144 @@ export function parseSingleProxy(
   // Format: [ipv6]:port(:user:pass)
   if (body.startsWith("[")) {
     const m = /^\[([^\]]+)\]:(\d+)(?::([^:]*)(?::(.*))?)?$/.exec(body);
-    if (!m) return null;
+    if (!m) return { item: null, warnings: [], error: null };
     const host = m[1].trim().toLowerCase();
     const port = parsePortStrict(m[2]);
-    if (!host || /\s|[/?#@]/.test(host) || port === null) return null;
+    if (!host || /\s|[/?#@]/.test(host) || port === null) {
+      return { item: null, warnings: [], error: null };
+    }
     const username = m[3]?.trim() || undefined;
     const password = m[4]?.trim() || undefined;
     return {
-      name: fallbackName?.trim() || tagName || `${host}:${port}`,
-      protocol: "socks5",
-      host,
-      port,
-      username,
-      password,
-    };
-  }
-
-  // Format: host:port:user:pass  OR  host:port (checked BEFORE `@` so passwords containing `@` work)
-  const parts = body.split(":");
-  if (parts.length >= 2) {
-    const host = parts[0].trim();
-    const port = parsePortStrict(parts[1]);
-    if (host && !host.includes("@") && isValidHost(host) && port !== null) {
-      const username = parts.length >= 3 ? parts[2].trim() || undefined : undefined;
-      // Join remaining parts in case password itself contains ':'
-      const password = parts.length >= 4 ? parts.slice(3).join(":").trim() || undefined : undefined;
-      return {
+      item: {
         name: fallbackName?.trim() || tagName || `${host}:${port}`,
         protocol: "socks5",
         host,
         port,
         username,
         password,
+      },
+      warnings: [],
+      error: null,
+    };
+  }
+
+  const atIdx = body.lastIndexOf("@");
+  const atEndpoint = atIdx >= 0 ? parseHostPort(body.slice(atIdx + 1)) : null;
+
+  // Format: host:port:user:pass  OR  host:port
+  const parts = body.split(":");
+  if (parts.length >= 2) {
+    const host = parts[0].trim();
+    const port = parsePortStrict(parts[1]);
+    // If `@host:port` is also valid at the end, disambiguate `user:1234:pass@1.2.3.4:1080`
+    // from `187.15.62.229:64113:myuser:p@ss:123`.
+    const preferAtFormat =
+      atEndpoint !== null &&
+      (!isDottedOrIpHost(host) ||
+        (parts.length >= 3 && parts[2].includes("@")) ||
+        (isDottedOrIpHost(atEndpoint.host) && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)));
+
+    if (!preferAtFormat && host && !host.includes("@") && isValidHost(host) && port !== null) {
+      const username = parts.length >= 3 ? parts[2].trim() || undefined : undefined;
+      // Join remaining parts in case password itself contains ':'
+      const password = parts.length >= 4 ? parts.slice(3).join(":").trim() || undefined : undefined;
+      return {
+        item: {
+          name: fallbackName?.trim() || tagName || `${host}:${port}`,
+          protocol: "socks5",
+          host,
+          port,
+          username,
+          password,
+        },
+        warnings: [],
+        error: null,
       };
     }
   }
 
   // Format: user:pass@host:port  OR  user:pass@[ipv6]:port
-  if (body.includes("@")) {
-    const atIdx = body.lastIndexOf("@");
+  if (atIdx >= 0 && atEndpoint) {
     const creds = body.slice(0, atIdx);
-    const addr = body.slice(atIdx + 1);
-    const hp = parseHostPort(addr);
-    if (!hp) return null;
-
     const colonCreds = creds.indexOf(":");
     const username = colonCreds >= 0 ? creds.slice(0, colonCreds) : creds;
     const password = colonCreds >= 0 ? creds.slice(colonCreds + 1) : undefined;
 
     return {
-      name: fallbackName?.trim() || tagName || `${hp.host}:${hp.port}`,
-      protocol: "socks5",
-      host: hp.host,
-      port: hp.port,
-      username: username || undefined,
-      password: password || undefined,
+      item: {
+        name: fallbackName?.trim() || tagName || `${atEndpoint.host}:${atEndpoint.port}`,
+        protocol: "socks5",
+        host: atEndpoint.host,
+        port: atEndpoint.port,
+        username: username || undefined,
+        password: password || undefined,
+      },
+      warnings: [],
+      error: null,
     };
   }
 
-  return null;
+  return { item: null, warnings: [], error: null };
 }
 
-function parseLinesToProxies(text: string, customName?: string): ProxyItem[] {
+/**
+ * Auto-detects and parses a single proxy line in any supported format:
+ * - vless://..., vmess://..., trojan://..., ss://...
+ * - socks5://..., socks://..., http://..., https://...
+ * - [ipv6]:port(:user:pass), user:pass@[ipv6]:port
+ * - host:port:user:pass  (e.g. 187.15.62.229:64113:FiL5xujZHnYY:UZ9SzwLxpWmd)
+ * - user:pass@host:port
+ * - host:port
+ */
+export function parseSingleProxy(
+  rawLine: string,
+  fallbackName?: string
+): Omit<ProxyItem, "id"> | null {
+  return parseSingleProxyDetailed(rawLine, fallbackName).item;
+}
+
+function parseLinesToProxiesDetailed(
+  text: string,
+  customName?: string
+): ParseProxyInputResult {
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.replace(/^\uFEFF/, "").trim())
     .filter((l) => l && !l.startsWith("#") && !l.startsWith("//") && !l.startsWith(";"));
 
-  const result: ProxyItem[] = [];
+  const items: ProxyItem[] = [];
+  const warnings: string[] = [];
+  const errors: string[] = [];
   const isSingle = lines.length === 1;
 
   for (const line of lines) {
-    const parsed = parseSingleProxy(line, isSingle ? customName : undefined);
-    if (parsed) {
-      result.push({
-        ...parsed,
+    const parsed = parseSingleProxyDetailed(line, isSingle ? customName : undefined);
+    if (parsed.item) {
+      items.push({
+        ...parsed.item,
         id: makeId(),
       });
     }
+    for (const w of parsed.warnings) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    if (parsed.error && !errors.includes(parsed.error)) {
+      errors.push(parsed.error);
+    }
   }
-  return result;
+  return { items, warnings, errors };
 }
 
 /**
- * Parses one or multiple lines of proxy definitions (also auto-decodes raw/multiline Base64 subscription blobs).
+ * Parses one or multiple lines of proxy definitions with warnings and explicit rejection errors.
  */
-export function parseProxyInput(rawText: string, customName?: string): ProxyItem[] {
+export function parseProxyInputDetailed(
+  rawText: string,
+  customName?: string
+): ParseProxyInputResult {
   const source = rawText.replace(/^\uFEFF/, "").trim();
-  if (!source) return [];
+  if (!source) return { items: [], warnings: [], errors: [] };
 
   const compact = source.replace(/\s+/g, "");
   // If user pasted a raw or multiline Base64 subscription payload
@@ -552,14 +678,21 @@ export function parseProxyInput(rawText: string, customName?: string): ProxyItem
   ) {
     const decoded = decodeBase64Safe(compact);
     if (decoded) {
-      const decodedProxies = parseLinesToProxies(decoded, customName);
-      if (decodedProxies.length > 0) {
-        return decodedProxies;
+      const decodedResult = parseLinesToProxiesDetailed(decoded, customName);
+      if (decodedResult.items.length > 0 || decodedResult.errors.length > 0) {
+        return decodedResult;
       }
     }
   }
 
-  return parseLinesToProxies(source, customName);
+  return parseLinesToProxiesDetailed(source, customName);
+}
+
+/**
+ * Parses one or multiple lines of proxy definitions (also auto-decodes raw/multiline Base64 subscription blobs).
+ */
+export function parseProxyInput(rawText: string, customName?: string): ProxyItem[] {
+  return parseProxyInputDetailed(rawText, customName).items;
 }
 
 /**

@@ -3,7 +3,7 @@ use crate::models::{ProxyItem, ProxyTestResult};
 use crate::storage;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -114,7 +114,11 @@ pub async fn test_proxy(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestR
 }
 
 async fn test_http_proxy(proxy: &ProxyItem) -> ProxyTestResult {
-    let scheme = if proxy.security.as_deref() == Some("tls") {
+    let scheme = if proxy
+        .security
+        .as_deref()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("tls"))
+    {
         "https"
     } else {
         "http"
@@ -391,7 +395,9 @@ fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
             let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            let is_ietf_protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
             let is_benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+            let is_reserved = octets[0] >= 240;
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
@@ -400,26 +406,41 @@ fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
                 || v4.is_multicast()
                 || v4.is_documentation()
                 || is_cgnat
+                || is_ietf_protocol
                 || is_benchmark
+                || is_reserved
                 || octets[0] == 0
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_blocked_ssrf_ip(IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
+            if let Some(compat) = v6.to_ipv4() {
+                return is_blocked_ssrf_ip(IpAddr::V4(compat));
+            }
+            let segs = v6.segments();
+            let seg0 = segs[0];
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_site_local = (seg0 & 0xffc0) == 0xfec0;
+            let is_nat64 = segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_ula
                 || is_link_local
+                || is_site_local
+                || is_nat64
         }
     }
 }
 
-fn validate_subscription_url_sync(url: &reqwest::Url) -> Result<(), String> {
+fn validate_subscription_url_syntax(url: &reqwest::Url) -> Result<String, String> {
     match url.scheme() {
         "http" | "https" => {}
         other => {
@@ -433,68 +454,100 @@ fn validate_subscription_url_sync(url: &reqwest::Url) -> Result<(), String> {
         return Err("URL подписки должен содержать имя хоста".to_string());
     };
     let host = sweek_core::strip_host_brackets(host_raw).to_ascii_lowercase();
-    if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
+    let host_no_dot = host.trim_end_matches('.');
+    if host_no_dot.is_empty()
+        || host_no_dot == "localhost"
+        || host_no_dot.ends_with(".localhost")
+        || host_no_dot.ends_with(".local")
+        || host_no_dot.ends_with(".internal")
     {
         return Err("Запрещён локальный адрес подписки".to_string());
     }
+
+    Ok(host)
+}
+
+async fn validate_and_resolve_subscription_hop(
+    url: &reqwest::Url,
+) -> Result<(String, Vec<SocketAddr>), String> {
+    let host = validate_subscription_url_syntax(url)?;
+    let port = url.port_or_known_default().unwrap_or(443);
 
     if let Ok(ip) = host.parse::<IpAddr>() {
         if is_blocked_ssrf_ip(ip) {
             return Err("Запрещён внутренний или зарезервированный IP-адрес подписки".to_string());
         }
-        return Ok(());
+        return Ok((host, vec![SocketAddr::new(ip, port)]));
     }
 
-    let port = url.port_or_known_default().unwrap_or(443);
-    if let Ok(addrs) = (host.as_str(), port).to_socket_addrs() {
-        for addr in addrs {
-            if is_blocked_ssrf_ip(addr.ip()) {
-                return Err("Домен подписки указывает на внутренний IP-адрес".to_string());
-            }
+    // Fail closed if DNS lookup fails or yields 0 addresses, and verify every returned IP.
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| format!("Не удалось разрешить домен подписки: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("Домен подписки не вернул ни одного IP-адреса".to_string());
+    }
+    for addr in &addrs {
+        if is_blocked_ssrf_ip(addr.ip()) {
+            return Err("Домен подписки указывает на внутренний IP-адрес".to_string());
         }
     }
 
-    Ok(())
+    Ok((host, addrs))
 }
 
 /// Fetches a remote subscription URL and returns its raw body (decoding happens on frontend or here).
 pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
-    let parsed = reqwest::Url::parse(trimmed)
+    let mut current_url = reqwest::Url::parse(trimmed)
         .map_err(|e| format!("Некорректный URL подписки: {e}"))?;
 
-    let parsed_check = parsed.clone();
-    tokio::task::spawn_blocking(move || validate_subscription_url_sync(&parsed_check))
-        .await
-        .map_err(|e| format!("Ошибка проверки URL подписки: {e}"))??;
+    let mut final_resp: Option<reqwest::Response> = None;
+    for hop in 0..=5 {
+        let (host, validated_addrs) = validate_and_resolve_subscription_hop(&current_url).await?;
 
-    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Слишком много перенаправлений");
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(6))
+            .user_agent("Sweek/0.2.4");
+
+        if host.parse::<IpAddr>().is_err() {
+            // Pin validated SocketAddrs so reqwest cannot re-resolve DNS to a private IP (TOCTOU/DNS rebinding).
+            builder = builder.resolve_to_addrs(&host, &validated_addrs);
         }
-        if let Err(reason) = validate_subscription_url_sync(attempt.url()) {
-            return attempt.error(reason);
+
+        let client = builder
+            .build()
+            .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
+
+        let resp = client
+            .get(current_url.clone())
+            .send()
+            .await
+            .map_err(|e| format!("Не удалось загрузить подписку: {}", e.without_url()))?;
+
+        if resp.status().is_redirection() {
+            if hop >= 5 {
+                return Err("Слишком много перенаправлений".to_string());
+            }
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "Некорректный заголовок перенаправления подписки".to_string())?;
+            current_url = current_url
+                .join(location)
+                .map_err(|e| format!("Некорректный URL перенаправления подписки: {e}"))?;
+            continue;
         }
-        attempt.follow()
-    });
 
-    let client = reqwest::Client::builder()
-        .redirect(redirect_policy)
-        .timeout(Duration::from_secs(12))
-        .connect_timeout(Duration::from_secs(6))
-        .user_agent("Sweek/0.2.4")
-        .build()
-        .map_err(|e| format!("Ошибка HTTP-клиента: {e}"))?;
+        final_resp = Some(resp);
+        break;
+    }
 
-    let mut resp = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|e| format!("Не удалось загрузить подписку: {}", e.without_url()))?;
+    let mut resp = final_resp.ok_or_else(|| "Слишком много перенаправлений".to_string())?;
 
     if !resp.status().is_success() {
         return Err(format!("Сервер подписки вернул HTTP {}", resp.status()));
@@ -812,14 +865,29 @@ mod tests {
         assert!(is_blocked_ssrf_ip("10.0.0.1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("172.16.5.4".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("192.168.1.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("192.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("240.0.0.1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("169.254.169.254".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("100.64.0.1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("::1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("fc00::1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("fe80::1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("fec0::1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("64:ff9b::10.0.0.1".parse().unwrap()));
         assert!(is_blocked_ssrf_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ssrf_ip("::10.0.0.1".parse().unwrap()));
         assert!(!is_blocked_ssrf_ip("1.1.1.1".parse().unwrap()));
         assert!(!is_blocked_ssrf_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn rejects_ssrf_urls_and_unresolvable_hosts_fail_closed() {
+        assert!(fetch_subscription_text("http://127.0.0.1:8080/sub").await.is_err());
+        assert!(fetch_subscription_text("http://localhost./sub").await.is_err());
+        assert!(fetch_subscription_text("https://foo.internal./sub").await.is_err());
+        assert!(fetch_subscription_text("http://[::ffff:127.0.0.1]/sub").await.is_err());
+        assert!(fetch_subscription_text("http://[64:ff9b::1]/sub").await.is_err());
+        assert!(fetch_subscription_text("https://nonexistent.invalid/sub").await.is_err());
     }
 
     #[test]

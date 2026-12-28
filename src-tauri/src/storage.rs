@@ -122,26 +122,35 @@ fn decode_app_data(bytes: &[u8]) -> serde_json::Result<AppData> {
     serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
 }
 
-fn load_unlocked() -> AppData {
-    let path = data_file_path();
-    // Read raw bytes: a file with broken encoding must be backed up too, not silently dropped.
-    if let Ok(raw) = fs::read(&path) {
-        match decode_app_data(&raw) {
-            Ok(data) => return data,
-            Err(_) if !raw.iter().all(u8::is_ascii_whitespace) => {
-                // Keep a copy of the unreadable file: the next save would otherwise
-                // silently replace the user's proxies and settings with defaults.
-                let backup = path.with_extension("json.corrupt.bak");
-                let _ = write_private_file(&backup, &raw);
+fn load_from_path(path: &Path) -> Result<Option<AppData>, String> {
+    // Read raw bytes: distinguish missing file from read/decode errors so transient failures
+    // or corrupt JSON never cause save_window_bounds to overwrite proxies/settings with defaults.
+    match fs::read(path) {
+        Ok(raw) => match decode_app_data(&raw) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) => {
+                if !raw.iter().all(u8::is_ascii_whitespace) {
+                    // Keep a copy of the unreadable file: the next save would otherwise
+                    // silently replace the user's proxies and settings with defaults.
+                    let backup = path.with_extension("json.corrupt.bak");
+                    let _ = write_private_file(&backup, &raw);
+                }
+                Err(format!("Failed to decode data file: {e}"))
             }
-            Err(_) => {}
-        }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read data file: {e}")),
     }
-    AppData::default()
 }
 
-fn write_atomic_unlocked(data: &AppData) -> Result<(), String> {
-    let path = data_file_path();
+fn load_unlocked() -> AppData {
+    load_from_path(&data_file_path())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn write_atomic_to_path(path: &Path, data: &AppData) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
         set_private_dir_perms(parent);
@@ -151,9 +160,13 @@ fn write_atomic_unlocked(data: &AppData) -> Result<(), String> {
         serde_json::to_string_pretty(data).map_err(|e| format!("Failed to serialize data: {e}"))?;
     write_private_file(&tmp_path, json.as_bytes())
         .map_err(|e| format!("Failed to write temp data file: {e}"))?;
-    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to commit data file: {e}"))?;
-    set_private_file_perms(&path);
+    fs::rename(&tmp_path, path).map_err(|e| format!("Failed to commit data file: {e}"))?;
+    set_private_file_perms(path);
     Ok(())
+}
+
+fn write_atomic_unlocked(data: &AppData) -> Result<(), String> {
+    write_atomic_to_path(&data_file_path(), data)
 }
 
 /// Saves UI state while preserving the latest saved window geometry.
@@ -171,7 +184,16 @@ pub fn save_app_data(mut data: AppData) -> Result<(), String> {
 /// Saves window geometry (size, position, maximized) without overwriting proxies/settings.
 pub fn save_window_bounds(bounds: WindowBounds) {
     let _guard = STORAGE_LOCK.lock().ok();
-    let mut current = load_unlocked();
+    save_window_bounds_at(&data_file_path(), bounds);
+}
+
+fn save_window_bounds_at(path: &Path, bounds: WindowBounds) {
+    let mut current = match load_from_path(path) {
+        Ok(Some(data)) => data,
+        Ok(None) => AppData::default(),
+        // Abort without writing if the existing file could not be read or parsed.
+        Err(_) => return,
+    };
     // Preserve previous non-maximized width/height/pos if now maximized
     if bounds.maximized {
         if let Some(prev) = current.window {
@@ -201,7 +223,7 @@ pub fn save_window_bounds(bounds: WindowBounds) {
     if let Ok(mut cached) = CACHED_WINDOW_BOUNDS.lock() {
         *cached = current.window.clone();
     }
-    let _ = write_atomic_unlocked(&current);
+    let _ = write_atomic_to_path(path, &current);
 }
 
 #[cfg(test)]
@@ -213,5 +235,43 @@ mod tests {
         let data = decode_app_data(b"\xEF\xBB\xBF{\"activeProxyId\":\"a\"}").expect("bom");
         assert_eq!(data.active_proxy_id.as_deref(), Some("a"));
         assert!(decode_app_data(b"\xFF\xFE{}").is_err());
+    }
+
+    #[test]
+    fn save_window_bounds_aborts_on_corrupt_file_and_creates_on_missing() {
+        let dir = std::env::temp_dir().join(format!("sweek-storage-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("sweek.json");
+
+        // 1. Missing file (NotFound) creates new file with bounds.
+        let bounds = WindowBounds {
+            width: Some(1024),
+            height: Some(720),
+            x: Some(10),
+            y: Some(20),
+            maximized: false,
+        };
+        save_window_bounds_at(&file, bounds.clone());
+        let loaded = load_from_path(&file).expect("ok").expect("some");
+        assert_eq!(loaded.window.as_ref().and_then(|w| w.width), Some(1024));
+
+        // 2. Corrupt file must NOT be overwritten when saving window bounds.
+        let corrupt = b"{not valid json -- user proxies inside";
+        fs::write(&file, corrupt).expect("write corrupt");
+        save_window_bounds_at(
+            &file,
+            WindowBounds {
+                width: Some(800),
+                height: Some(600),
+                x: None,
+                y: None,
+                maximized: false,
+            },
+        );
+        assert_eq!(fs::read(&file).expect("read"), corrupt);
+        assert!(file.with_extension("json.corrupt.bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

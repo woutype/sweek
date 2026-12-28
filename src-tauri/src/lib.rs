@@ -885,6 +885,40 @@ struct HudPayload {
 }
 
 static HUD_ANIM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PENDING_HUD_PAYLOAD: Mutex<Option<HudPayload>> = Mutex::new(None);
+static HUD_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn queue_or_should_emit_hud(
+    pending_lock: &Mutex<Option<HudPayload>>,
+    ready_flag: &std::sync::atomic::AtomicBool,
+    payload: &HudPayload,
+) -> bool {
+    if let Ok(mut pending) = pending_lock.lock() {
+        if ready_flag.load(std::sync::atomic::Ordering::Acquire) {
+            *pending = None;
+            true
+        } else {
+            *pending = Some(payload.clone());
+            false
+        }
+    } else {
+        true
+    }
+}
+
+fn take_pending_hud_payload(
+    pending_lock: &Mutex<Option<HudPayload>>,
+    ready_flag: &std::sync::atomic::AtomicBool,
+) -> Option<HudPayload> {
+    let mut guard = pending_lock.lock().ok()?;
+    ready_flag.store(true, std::sync::atomic::Ordering::Release);
+    guard.take()
+}
+
+#[tauri::command]
+fn hud_take_pending() -> Option<HudPayload> {
+    take_pending_hud_payload(&PENDING_HUD_PAYLOAD, &HUD_READY)
+}
 
 const HUD_WIDTH: f64 = 440.0;
 const HUD_HEIGHT: f64 = 88.0;
@@ -910,6 +944,7 @@ fn ensure_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
         return Ok(win);
     }
 
+    HUD_READY.store(false, std::sync::atomic::Ordering::Release);
     let wayland = is_linux_wayland();
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
@@ -975,14 +1010,13 @@ fn position_hud_window(app: &AppHandle, hud: &tauri::WebviewWindow, position: &s
         _ => (right_x, top_y), // "top-right"
     };
 
-    let _ = hud.set_size(tauri::LogicalSize::new(HUD_WIDTH, HUD_HEIGHT));
     let _ = hud.set_position(PhysicalPosition::new(x, y));
+    let _ = hud.set_size(tauri::LogicalSize::new(HUD_WIDTH, HUD_HEIGHT));
 }
 
 #[tauri::command]
 async fn show_hud_notification(mut payload: HudPayload, app: AppHandle) -> Result<(), String> {
     let seq = HUD_ANIM_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    let had_window = app.get_webview_window("hud").is_some();
     let hud = ensure_hud_window(&app)?;
     let wayland = is_linux_wayland();
     payload.overlay = wayland;
@@ -993,20 +1027,8 @@ async fn show_hud_notification(mut payload: HudPayload, app: AppHandle) -> Resul
         position_hud_window(&app, &hud, &payload.position);
     }
 
-    // Give a freshly created webview a short beat to mount its React event listener
-    if !had_window {
-        tokio::time::sleep(std::time::Duration::from_millis(160)).await;
-        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
-            return Ok(());
-        }
-    }
-
-    let _ = app.emit_to("hud", "hud-show", &payload);
-    if !had_window {
-        tokio::time::sleep(std::time::Duration::from_millis(24)).await;
-        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
-            return Ok(());
-        }
+    if queue_or_should_emit_hud(&PENDING_HUD_PAYLOAD, &HUD_READY, &payload) {
+        let _ = app.emit_to("hud", "hud-show", &payload);
     }
     let _ = hud.show();
     if wayland {
@@ -1021,9 +1043,7 @@ async fn show_hud_notification(mut payload: HudPayload, app: AppHandle) -> Resul
     #[cfg(target_os = "linux")]
     {
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        if HUD_ANIM_SEQ.load(std::sync::atomic::Ordering::Acquire) == seq
-            && hud.is_visible().unwrap_or(false)
-        {
+        if hud.is_visible().unwrap_or(false) {
             let _ = hud.set_ignore_cursor_events(true);
         }
     }
@@ -1346,6 +1366,7 @@ pub fn run() {
             create_desktop_shortcut,
             show_hud_notification,
             hide_hud_preview,
+            hud_take_pending,
             set_global_hotkey
         ])
         .build(tauri::generate_context!())
@@ -1370,4 +1391,48 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn sample_hud_payload(title: &str) -> HudPayload {
+        HudPayload {
+            connected: true,
+            loading: false,
+            overlay: false,
+            title: title.to_string(),
+            country: None,
+            latency_ms: Some(42),
+            speed_mbps: None,
+            position: "bottom-right".to_string(),
+            preview: false,
+            theme: "dark".to_string(),
+            anim_ms: 340,
+            stay_ms: 2700,
+        }
+    }
+
+    #[test]
+    fn hud_ready_handshake_queues_before_ready_and_emits_after() {
+        let pending = Mutex::new(None);
+        let ready = AtomicBool::new(false);
+
+        let p1 = sample_hud_payload("First");
+        assert!(!queue_or_should_emit_hud(&pending, &ready, &p1));
+
+        let p2 = sample_hud_payload("Second");
+        assert!(!queue_or_should_emit_hud(&pending, &ready, &p2));
+
+        let taken = take_pending_hud_payload(&pending, &ready).expect("pending payload");
+        assert_eq!(taken.title, "Second");
+        assert!(ready.load(std::sync::atomic::Ordering::Acquire));
+        assert!(take_pending_hud_payload(&pending, &ready).is_none());
+
+        let p3 = sample_hud_payload("Third");
+        assert!(queue_or_should_emit_hud(&pending, &ready, &p3));
+        assert!(pending.lock().unwrap().is_none());
+    }
 }

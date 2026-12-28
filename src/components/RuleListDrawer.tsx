@@ -41,26 +41,42 @@ export function RuleListDrawer({
   const [procFilter, setProcFilter] = useState("");
   const [loadingProcs, setLoadingProcs] = useState(false);
 
-  const removeTimersRef = useRef<number[]>([]);
+  const removeTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingRemovalsRef = useRef<Set<string>>(new Set());
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const flushPendingRemovals = useCallback(() => {
+    for (const t of removeTimersRef.current.values()) {
+      window.clearTimeout(t);
+    }
+    removeTimersRef.current.clear();
+    if (pendingRemovalsRef.current.size === 0) return;
+    const toRemove = new Set(pendingRemovalsRef.current);
+    pendingRemovalsRef.current.clear();
+    const next = itemsRef.current.filter((i) => !toRemove.has(i));
+    if (next.length !== itemsRef.current.length) {
+      itemsRef.current = next;
+      onChangeRef.current(next);
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) {
-      for (const t of removeTimersRef.current) window.clearTimeout(t);
-      removeTimersRef.current = [];
+      flushPendingRemovals();
       setInput("");
       setProcFilter("");
       setRemovingSet({});
     }
-  }, [open]);
+  }, [open, flushPendingRemovals]);
 
   useEffect(() => {
     return () => {
-      for (const t of removeTimersRef.current) window.clearTimeout(t);
-      removeTimersRef.current = [];
+      flushPendingRemovals();
     };
-  }, []);
+  }, [flushPendingRemovals]);
 
   const refreshProcesses = useCallback(async () => {
     setLoadingProcs(true);
@@ -90,6 +106,18 @@ export function RuleListDrawer({
     if (parsed.length === 0) return;
     const merged = [...items];
     for (const entry of parsed) {
+      if (pendingRemovalsRef.current.has(entry)) {
+        const timerId = removeTimersRef.current.get(entry);
+        if (timerId !== undefined) window.clearTimeout(timerId);
+        removeTimersRef.current.delete(entry);
+        pendingRemovalsRef.current.delete(entry);
+        setRemovingSet((prev) => {
+          if (!prev[entry]) return prev;
+          const copy = { ...prev };
+          delete copy[entry];
+          return copy;
+        });
+      }
       if (!merged.includes(entry)) {
         merged.unshift(entry);
       }
@@ -99,20 +127,22 @@ export function RuleListDrawer({
   };
 
   const handleRemove = (target: string) => {
-    if (removingSet[target]) return;
+    if (pendingRemovalsRef.current.has(target)) return;
+    pendingRemovalsRef.current.add(target);
     setRemovingSet((prev) => ({ ...prev, [target]: true }));
     const t = window.setTimeout(() => {
-      removeTimersRef.current = removeTimersRef.current.filter((id) => id !== t);
+      removeTimersRef.current.delete(target);
+      pendingRemovalsRef.current.delete(target);
       const next = itemsRef.current.filter((i) => i !== target);
       itemsRef.current = next;
-      onChange(next);
+      onChangeRef.current(next);
       setRemovingSet((prev) => {
         const copy = { ...prev };
         delete copy[target];
         return copy;
       });
     }, 150);
-    removeTimersRef.current.push(t);
+    removeTimersRef.current.set(target, t);
   };
 
   const toggleProcess = (proc: string) => {
@@ -202,8 +232,9 @@ export function RuleListDrawer({
                 type="button"
                 disabled={!canReset}
                 onClick={() => {
-                  for (const t of removeTimersRef.current) window.clearTimeout(t);
-                  removeTimersRef.current = [];
+                  for (const t of removeTimersRef.current.values()) window.clearTimeout(t);
+                  removeTimersRef.current.clear();
+                  pendingRemovalsRef.current.clear();
                   setRemovingSet({});
                   setInput("");
                   setProcFilter("");

@@ -118,15 +118,21 @@ fn validate_asset_name(asset_name: &str) -> Result<String, String> {
 
 fn validate_release_download_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with(RELEASE_DOWNLOAD_PREFIX)
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("Недопустимый источник обновления".to_string());
     }
     let parsed = reqwest::Url::parse(trimmed)
         .map_err(|_| "Некорректный URL обновления".to_string())?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
-        return Err("Недопустимый хост источника обновления".to_string());
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed.path().starts_with("/woutype/sweek/releases/download/")
+    {
+        return Err("Недопустимый источник обновления".to_string());
+    }
+    if !parsed.as_str().starts_with(RELEASE_DOWNLOAD_PREFIX) {
+        return Err("Недопустимый источник обновления".to_string());
     }
     Ok(())
 }
@@ -200,7 +206,16 @@ fn update_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn cleanup_stale_update_files(dir: &Path) {
+fn cleanup_stale_update_files(app: &AppHandle, dir: &Path) {
+    if let Some(pending) = app.try_state::<PendingUpdateState>() {
+        if let Ok(mut guard) = pending.0.lock() {
+            *guard = None;
+        }
+    }
+    cleanup_stale_update_files_in_dir(dir);
+}
+
+fn cleanup_stale_update_files_in_dir(dir: &Path) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -440,7 +455,7 @@ pub async fn download_and_install_update(
 
     let total_len = resp.content_length();
     let cache_dir = update_cache_dir(app)?;
-    cleanup_stale_update_files(&cache_dir);
+    cleanup_stale_update_files(app, &cache_dir);
 
     let part_path = cache_dir.join(format!("{safe_name}.part"));
     let file_path = cache_dir.join(&safe_name);
@@ -563,6 +578,10 @@ pub fn apply_pending_update(app: &AppHandle, logs: &LogState) -> Result<(), Stri
         return Err("Нет скачанного обновления для установки".to_string());
     };
 
+    if !file_path.is_file() {
+        return Err("Файл обновления не найден на диске. Скачайте обновление заново.".to_string());
+    }
+
     let safe_name = validate_asset_name(&asset_name)?;
     emit_update_progress(app, "installing", 100, "Остановка прокси и установка обновления...");
 
@@ -585,9 +604,53 @@ pub fn apply_pending_update(app: &AppHandle, logs: &LogState) -> Result<(), Stri
 }
 
 /// Escapes a value for use inside a single-quoted PowerShell string.
-#[cfg(target_os = "windows")]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn ps_quote(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_windows_zip_update_script(
+    pid: u32,
+    zip_path: &Path,
+    extract_dir: &Path,
+    backup_dir: &Path,
+    install_dir: &Path,
+    exe_path: &Path,
+) -> String {
+    format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $i = 0; while ($i -lt 150 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
+         if (Test-Path -LiteralPath '{ext}') {{ Remove-Item -LiteralPath '{ext}' -Recurse -Force }}; \
+         if (Test-Path -LiteralPath '{bak}') {{ Remove-Item -LiteralPath '{bak}' -Recurse -Force }}; \
+         Expand-Archive -LiteralPath '{zip}' -DestinationPath '{ext}' -Force; \
+         $items = @(Get-ChildItem -LiteralPath '{ext}' -Force); \
+         if ($items.Count -eq 0) {{ throw 'Empty update archive' }}; \
+         New-Item -ItemType Directory -Path '{bak}' -Force | Out-Null; \
+         try {{ \
+           foreach ($item in $items) {{ \
+             $existing = Join-Path '{dst}' $item.Name; \
+             if (Test-Path -LiteralPath $existing) {{ Copy-Item -LiteralPath $existing -Destination '{bak}' -Recurse -Force }} \
+           }}; \
+           foreach ($item in $items) {{ \
+             Copy-Item -LiteralPath $item.FullName -Destination '{dst}' -Recurse -Force \
+           }} \
+         }} catch {{ \
+           Get-ChildItem -LiteralPath '{bak}' -Force -ErrorAction SilentlyContinue | ForEach-Object {{ Copy-Item -LiteralPath $_.FullName -Destination '{dst}' -Recurse -Force -ErrorAction SilentlyContinue }}; \
+           Remove-Item -LiteralPath '{bak}' -Recurse -Force -ErrorAction SilentlyContinue; \
+           Remove-Item -LiteralPath '{ext}' -Recurse -Force -ErrorAction SilentlyContinue; \
+           throw \
+         }}; \
+         Remove-Item -LiteralPath '{bak}' -Recurse -Force -ErrorAction SilentlyContinue; \
+         Remove-Item -LiteralPath '{ext}' -Recurse -Force -ErrorAction SilentlyContinue; \
+         Remove-Item -LiteralPath '{zip}' -Force -ErrorAction SilentlyContinue; \
+         Start-Process -FilePath '{exe}'",
+        ext = ps_quote(&extract_dir.display().to_string()),
+        bak = ps_quote(&backup_dir.display().to_string()),
+        zip = ps_quote(&zip_path.display().to_string()),
+        dst = ps_quote(&install_dir.display().to_string()),
+        exe = ps_quote(&exe_path.display().to_string())
+    )
 }
 
 fn apply_update_and_relaunch(file_path: &Path, asset_name: &str) -> Result<(), String> {
@@ -608,11 +671,17 @@ old_pid="$1"
 src="$2"
 dst="$3"
 i=0
-while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+while [ "$i" -lt 150 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
-if mv -f "$src" "$dst"; then chmod +x "$dst"; fi
+dst_dir="$(dirname "$dst")"
+staged="$dst_dir/.$(basename "$dst").new.$$"
+if cp -f "$src" "$staged" && chmod +x "$staged" && mv -f "$staged" "$dst"; then
+  rm -f "$src"
+else
+  rm -f "$staged"
+fi
 nohup "$dst" >/dev/null 2>&1 &
 "#;
                 Command::new("sh")
@@ -640,12 +709,18 @@ old_pid="$1"
 deb="$2"
 exe="$3"
 i=0
-while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+while [ "$i" -lt 150 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
-pkexec dpkg -i "$deb" && rm -f "$deb"
-nohup "$exe" >/dev/null 2>&1 &
+if pkexec dpkg -i "$deb"; then
+  rm -f "$deb"
+  nohup "$exe" >/dev/null 2>&1 &
+else
+  rc=$?
+  nohup "$exe" >/dev/null 2>&1 &
+  exit "$rc"
+fi
 "#;
             Command::new("sh")
                 .args(["-c", script, "sweek-deb-update", &pid_str])
@@ -668,11 +743,13 @@ nohup "$exe" >/dev/null 2>&1 &
                 .map(|p| ps_quote(&p.display().to_string()))
                 .unwrap_or_default();
             let ps_script = format!(
-                "$i = 0; while ($i -lt 50 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
-                 Start-Process -FilePath '{inst}' -ArgumentList '/S' -Wait; \
-                 Remove-Item -Force '{inst}' -ErrorAction SilentlyContinue; \
-                 $exe = '{cur}'; if (-not $exe -or -not (Test-Path $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; \
-                 if (Test-Path $exe) {{ Start-Process -FilePath $exe }}",
+                "$ErrorActionPreference = 'Stop'; \
+                 $i = 0; while ($i -lt 150 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
+                 $proc = Start-Process -FilePath '{inst}' -ArgumentList '/S' -Wait -PassThru; \
+                 if ($proc.ExitCode -ne 0) {{ throw \"Installer exited with $($proc.ExitCode)\" }}; \
+                 Remove-Item -LiteralPath '{inst}' -Force -ErrorAction SilentlyContinue; \
+                 $exe = '{cur}'; if (-not $exe -or -not (Test-Path -LiteralPath $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; \
+                 if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}",
                 inst = ps_quote(&file_path.display().to_string()),
                 cur = current
             );
@@ -694,19 +771,18 @@ nohup "$exe" >/dev/null 2>&1 &
                 .parent()
                 .map(|p| p.join("extracted"))
                 .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-extracted"));
+            let backup_dir = file_path
+                .parent()
+                .map(|p| p.join("backup"))
+                .unwrap_or_else(|| std::env::temp_dir().join("sweek-update-backup"));
 
-            let ps_script = format!(
-                "$i = 0; while ($i -lt 50 -and (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 100; $i++ }}; \
-                 if (Test-Path '{ext}') {{ Remove-Item -Recurse -Force '{ext}' }}; \
-                 Expand-Archive -Path '{zip}' -DestinationPath '{ext}' -Force; \
-                 Get-ChildItem -Path '{ext}' -Force | ForEach-Object {{ Copy-Item -Path $_.FullName -Destination '{dst}' -Recurse -Force }}; \
-                 Remove-Item -Recurse -Force '{ext}' -ErrorAction SilentlyContinue; \
-                 Remove-Item -Force '{zip}' -ErrorAction SilentlyContinue; \
-                 Start-Process -FilePath '{exe}'",
-                ext = ps_quote(&extract_dir.display().to_string()),
-                zip = ps_quote(&file_path.display().to_string()),
-                dst = ps_quote(&install_dir.display().to_string()),
-                exe = ps_quote(&exe.display().to_string())
+            let ps_script = build_windows_zip_update_script(
+                pid,
+                file_path,
+                &extract_dir,
+                &backup_dir,
+                install_dir,
+                &exe,
             );
 
             Command::new("powershell")
@@ -743,7 +819,7 @@ zip="$2"
 ext="$3"
 dst_app="$4"
 i=0
-while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+while [ "$i" -lt 150 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
@@ -751,9 +827,22 @@ rm -rf "$ext" && mkdir -p "$ext"
 ditto -x -k "$zip" "$ext" || exit 1
 new_app="$(find "$ext" -maxdepth 3 -name 'Sweek.app' -type d | head -n 1)"
 if [ -n "$new_app" ] && [ -w "$(dirname "$dst_app")" ] && ditto "$new_app" "$dst_app.new"; then
-  rm -rf "$dst_app" && mv "$dst_app.new" "$dst_app"
-  rm -rf "$ext" "$zip"
-  open -n "$dst_app"
+  rm -rf "$dst_app.bak"
+  if [ -d "$dst_app" ] && ! mv "$dst_app" "$dst_app.bak"; then
+    rm -rf "$dst_app.new"
+    exit 1
+  fi
+  if mv "$dst_app.new" "$dst_app"; then
+    rm -rf "$dst_app.bak" "$ext" "$zip"
+    open -n "$dst_app"
+    exit 0
+  else
+    rm -rf "$dst_app" "$dst_app.new"
+    if [ -d "$dst_app.bak" ]; then
+      mv "$dst_app.bak" "$dst_app"
+    fi
+    exit 1
+  fi
 else
   rm -rf "$dst_app.new"
   open "$zip"
@@ -780,22 +869,46 @@ dmg="$2"
 mnt="$3"
 dst_app="$4"
 i=0
-while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
+while [ "$i" -lt 150 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
 if [ -w "$(dirname "$dst_app")" ]; then
   mkdir -p "$mnt"
   if hdiutil attach "$dmg" -nobrowse -quiet -mountpoint "$mnt"; then
+    attached=1
+    cleanup_dmg() {
+      if [ "$attached" = "1" ]; then
+        hdiutil detach "$mnt" -quiet || hdiutil detach "$mnt" -force -quiet || true
+        attached=0
+      fi
+    }
+    trap cleanup_dmg EXIT INT TERM
     if [ -d "$mnt/Sweek.app" ] && ditto "$mnt/Sweek.app" "$dst_app.new"; then
-      rm -rf "$dst_app" && mv "$dst_app.new" "$dst_app"
-      hdiutil detach "$mnt" -quiet || true
-      rm -rf "$mnt" "$dmg"
-      open -n "$dst_app"
-      exit 0
+      rm -rf "$dst_app.bak"
+      if [ -d "$dst_app" ] && ! mv "$dst_app" "$dst_app.bak"; then
+        rm -rf "$dst_app.new"
+        cleanup_dmg
+        exit 1
+      fi
+      if mv "$dst_app.new" "$dst_app"; then
+        rm -rf "$dst_app.bak"
+        cleanup_dmg
+        rm -rf "$mnt" "$dmg"
+        open -n "$dst_app"
+        exit 0
+      else
+        rm -rf "$dst_app" "$dst_app.new"
+        if [ -d "$dst_app.bak" ]; then
+          mv "$dst_app.bak" "$dst_app"
+        fi
+        cleanup_dmg
+        exit 1
+      fi
     fi
     rm -rf "$dst_app.new"
-    hdiutil detach "$mnt" -quiet || true
+    cleanup_dmg
+    exit 1
   fi
 fi
 open "$dmg"
@@ -843,6 +956,32 @@ mod tests {
             "http://github.com/woutype/sweek/releases/download/v0.2.5/a.deb"
         )
         .is_err());
+        assert!(validate_release_download_url(
+            "https://user:pass@github.com/woutype/sweek/releases/download/v0.2.5/a.deb"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "https://github.com/woutype/sweek/releases/download/../../other/repo/evil.zip"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn builds_windows_zip_update_script_with_literal_path_and_rollback() {
+        let script = build_windows_zip_update_script(
+            4242,
+            Path::new(r"C:\Users\O'Brien\AppData\Local\Sweek\updates\Sweek[1].zip"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\Sweek\updates\extracted"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\Sweek\updates\backup"),
+            Path::new(r"C:\Program Files\Sweek"),
+            Path::new(r"C:\Program Files\Sweek\Sweek.exe"),
+        );
+        assert!(script.contains("$ErrorActionPreference = 'Stop'"));
+        assert!(script.contains("-LiteralPath"));
+        assert!(script.contains("O''Brien"));
+        assert!(script.contains("try {"));
+        assert!(script.contains("} catch {"));
+        assert!(script.contains("Get-Process -Id 4242"));
     }
 
     #[test]

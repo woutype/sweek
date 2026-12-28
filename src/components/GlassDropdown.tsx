@@ -32,8 +32,22 @@ export function GlassDropdown<T extends string>({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const portalRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
+
+  const cancelPendingRafs = useCallback(() => {
+    if (raf1Ref.current !== null) {
+      window.cancelAnimationFrame(raf1Ref.current);
+      raf1Ref.current = null;
+    }
+    if (raf2Ref.current !== null) {
+      window.cancelAnimationFrame(raf2Ref.current);
+      raf2Ref.current = null;
+    }
+  }, []);
 
   const closeMenu = useCallback(() => {
+    cancelPendingRafs();
     setExpanded(false);
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
@@ -41,9 +55,10 @@ export function GlassDropdown<T extends string>({
       setOpen(false);
       setAnchor(null);
     }, 200);
-  }, []);
+  }, [cancelPendingRafs]);
 
   const openMenu = useCallback(() => {
+    cancelPendingRafs();
     if (closeTimerRef.current) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
@@ -63,18 +78,21 @@ export function GlassDropdown<T extends string>({
     });
     setOpen(true);
     setExpanded(false);
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
+    raf1Ref.current = window.requestAnimationFrame(() => {
+      raf1Ref.current = null;
+      raf2Ref.current = window.requestAnimationFrame(() => {
+        raf2Ref.current = null;
         setExpanded(true);
       });
     });
-  }, [options.length]);
+  }, [options.length, cancelPendingRafs]);
 
   useEffect(() => {
     return () => {
+      cancelPendingRafs();
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     };
-  }, []);
+  }, [cancelPendingRafs]);
 
   useEffect(() => {
     if (!open) return;

@@ -64,6 +64,7 @@ pub struct ConnectionEntry {
 struct RunningCore {
     child: Child,
     system_proxy_enabled: bool,
+    sysproxy_gen: Option<u64>,
     clash_api_port: u16,
     clash_secret: String,
     started_at_ms: u64,
@@ -127,8 +128,45 @@ pub fn validate_proxy_item(proxy: &ProxyItem) -> Result<(), String> {
         return Err("Порт прокси должен быть в диапазоне 1–65535".to_string());
     }
 
-    let proto = proxy.protocol.trim().to_lowercase();
+    let proto = proxy.protocol.trim().to_ascii_lowercase();
+    let tr = proxy
+        .transport
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let sec = proxy
+        .security
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    if !matches!(sec.as_str(), "" | "none" | "tls" | "reality") {
+        return Err(format!("Неподдерживаемый режим безопасности: {sec}"));
+    }
+
     match proto.as_str() {
+        "socks5" | "socks" => {
+            if !tr.is_empty() && tr != "tcp" {
+                return Err(format!(
+                    "Протокол SOCKS5 не поддерживает транспорт «{tr}»"
+                ));
+            }
+            if matches!(sec.as_str(), "tls" | "reality") {
+                return Err("Протокол SOCKS5 не поддерживает TLS/Reality".to_string());
+            }
+        }
+        "http" => {
+            if !tr.is_empty() && tr != "tcp" {
+                return Err(format!(
+                    "Протокол HTTP не поддерживает транспорт «{tr}»"
+                ));
+            }
+            if sec == "reality" {
+                return Err("Протокол HTTP не поддерживает Reality".to_string());
+            }
+        }
         "vless" | "vmess" => {
             if proxy.uuid.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 return Err(format!(
@@ -136,21 +174,44 @@ pub fn validate_proxy_item(proxy: &ProxyItem) -> Result<(), String> {
                     proto.to_uppercase()
                 ));
             }
+            if !matches!(tr.as_str(), "" | "tcp" | "ws" | "grpc" | "http") {
+                return Err(format!(
+                    "Транспорт «{tr}» не поддерживается в Sweek (поддерживаются: tcp, ws, grpc, http)"
+                ));
+            }
         }
-        "trojan" | "shadowsocks" if proxy.password.as_deref().unwrap_or("").is_empty() => {
-            return Err(format!(
-                "Для протокола {} необходимо указать пароль",
-                proto.to_uppercase()
-            ));
+        "trojan" => {
+            if proxy.password.as_deref().unwrap_or("").is_empty() {
+                return Err("Для протокола TROJAN необходимо указать пароль".to_string());
+            }
+            if !matches!(tr.as_str(), "" | "tcp" | "ws" | "grpc" | "http") {
+                return Err(format!(
+                    "Транспорт «{tr}» не поддерживается в Sweek (поддерживаются: tcp, ws, grpc, http)"
+                ));
+            }
         }
-        _ => {}
+        "shadowsocks" | "ss" => {
+            if proxy.password.as_deref().unwrap_or("").is_empty() {
+                return Err("Для протокола SHADOWSOCKS необходимо указать пароль".to_string());
+            }
+            if !tr.is_empty() && tr != "tcp" {
+                return Err(format!(
+                    "Протокол Shadowsocks не поддерживает транспорт «{tr}»"
+                ));
+            }
+            if matches!(sec.as_str(), "tls" | "reality") {
+                return Err("Протокол Shadowsocks не поддерживает TLS/Reality".to_string());
+            }
+        }
+        "" => {
+            return Err("Не указан протокол прокси".to_string());
+        }
+        other => {
+            return Err(format!("Неподдерживаемый протокол прокси: {other}"));
+        }
     }
 
-    if proxy
-        .security
-        .as_deref()
-        .map(|s| s.trim().eq_ignore_ascii_case("reality"))
-        .unwrap_or(false)
+    if sec == "reality"
         && proxy
             .public_key
             .as_deref()
@@ -206,6 +267,7 @@ fn stop_running_core(to_stop: Option<RunningCore>) -> bool {
 pub struct CoreManager {
     inner: Mutex<Option<RunningCore>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
+    stop_epoch: std::sync::atomic::AtomicU64,
 }
 
 impl CoreManager {
@@ -213,7 +275,12 @@ impl CoreManager {
         Self {
             inner: Mutex::new(None),
             lifecycle_lock: tokio::sync::Mutex::new(()),
+            stop_epoch: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    fn is_start_cancelled(&self, start_epoch: u64) -> bool {
+        self.stop_epoch.load(std::sync::atomic::Ordering::Acquire) != start_epoch
     }
 
     fn handle_dead_child(dead: RunningCore) {
@@ -221,8 +288,13 @@ impl CoreManager {
         // still reports this unexpected exit to the UI even if another caller reaped it first.
         cleanup_runtime_files();
         if dead.system_proxy_enabled {
-            std::thread::spawn(|| {
-                sysproxy::disable_system_proxy();
+            let gen_opt = dead.sysproxy_gen;
+            std::thread::spawn(move || {
+                if let Some(gen) = gen_opt {
+                    sysproxy::disable_system_proxy_for_session(gen);
+                } else {
+                    sysproxy::disable_system_proxy();
+                }
             });
         }
     }
@@ -273,6 +345,8 @@ impl CoreManager {
 
     /// Synchronously stops sing-box and resets OS System Proxy (for app exit).
     pub fn stop(&self, logs: Option<&LogState>) {
+        self.stop_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let to_stop = self.inner.lock().ok().and_then(|mut g| g.take());
         if stop_running_core(to_stop) {
             if let Some(l) = logs {
@@ -295,6 +369,8 @@ impl CoreManager {
 
     /// Asynchronously stops sing-box and resets OS System Proxy without blocking UI/async threads.
     pub async fn stop_async(&self, logs: Option<&LogState>) {
+        self.stop_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.stop_async_unlocked(logs).await;
     }
@@ -307,7 +383,12 @@ impl CoreManager {
         settings: &AppSettings,
         logs: &LogState,
     ) -> Result<(), String> {
+        let start_epoch = self.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
         let _lifecycle = self.lifecycle_lock.lock().await;
+
+        if self.is_start_cancelled(start_epoch) {
+            return Err("Запуск отменён остановкой ядра".to_string());
+        }
 
         // Stop the previous session first: a start that fails for any reason (including
         // validation) must never leave the old core running behind a "disconnected" UI.
@@ -363,6 +444,11 @@ impl CoreManager {
         } else {
             base_bin
         };
+
+        if self.is_start_cancelled(start_epoch) {
+            cleanup_runtime_files();
+            return Err("Запуск отменён остановкой ядра".to_string());
+        }
 
         let clash_api_port = pick_free_port().unwrap_or(19091);
         let clash_secret = generate_clash_secret();
@@ -462,27 +548,55 @@ impl CoreManager {
                 });
             }
 
-            // Wait up to ~4s for local mixed port to come up (or catch immediate exit).
+            // Wait up to ~4s for both local mixed port and Clash API port to come up
+            // (mixed-in binds before tun-in initializes; clash_api binds after all inbounds are ready).
             let addr = format!("127.0.0.1:{}", settings.local_port);
+            let clash_addr = format!("127.0.0.1:{clash_api_port}");
             let mut ready = false;
             let mut exited_status = None;
+            let mut cancelled = false;
             for _ in 0..40 {
                 tokio::time::sleep(Duration::from_millis(100)).await;
+                if self.is_start_cancelled(start_epoch) {
+                    cancelled = true;
+                    break;
+                }
                 if let Ok(Some(status)) = child.try_wait() {
                     exited_status = Some(status);
                     break;
                 }
-                if matches!(
+                let local_ok = matches!(
                     tokio::time::timeout(
-                        Duration::from_millis(80),
+                        Duration::from_millis(60),
                         tokio::net::TcpStream::connect(&addr),
                     )
                     .await,
                     Ok(Ok(_))
-                ) {
-                    ready = true;
-                    break;
+                );
+                if local_ok {
+                    let clash_ok = matches!(
+                        tokio::time::timeout(
+                            Duration::from_millis(60),
+                            tokio::net::TcpStream::connect(&clash_addr),
+                        )
+                        .await,
+                        Ok(Ok(_))
+                    );
+                    if clash_ok {
+                        ready = true;
+                        break;
+                    }
                 }
+            }
+
+            if cancelled {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })
+                .await;
+                cleanup_runtime_files();
+                return Err("Запуск отменён остановкой ядра".to_string());
             }
 
             if ready {
@@ -505,7 +619,11 @@ impl CoreManager {
                     {
                         "Не удалось поднять интерфейс TUN (проверьте права администратора или переключитесь на System Proxy)."
                     }
-                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                    #[cfg(target_os = "macos")]
+                    {
+                        "Для режима TUN на macOS требуются права администратора (utun). Запустите Sweek с правами администратора или переключите перехват на System Proxy."
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
                     {
                         "Не удалось поднять TUN."
                     }
@@ -534,7 +652,7 @@ impl CoreManager {
             }
         }
 
-        let child = match child_opt {
+        let mut child = match child_opt {
             Some(c) => c,
             None => {
                 cleanup_runtime_files();
@@ -543,21 +661,33 @@ impl CoreManager {
             }
         };
 
+        if self.is_start_cancelled(start_epoch) {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            })
+            .await;
+            cleanup_runtime_files();
+            return Err("Запуск отменён остановкой ядра".to_string());
+        }
+
         // Enable OS System Proxy if selected (offloaded to blocking pool)
         let mut sys_proxy_on = false;
+        let mut sysproxy_gen: Option<u64> = None;
         if settings.capture_mode == "system_proxy" {
             let local_port = settings.local_port;
             let lan_bypass = settings.lan_bypass;
             let res = tokio::task::spawn_blocking(move || {
-                sysproxy::enable_system_proxy(local_port, lan_bypass)
+                sysproxy::enable_system_proxy_for_session(local_port, lan_bypass)
             })
             .await
             .map_err(|e| format!("Ошибка включения системного прокси: {e}"))
             .and_then(|r| r);
 
             match res {
-                Ok(applied) => {
+                Ok((applied, gen)) => {
                     sys_proxy_on = true;
+                    sysproxy_gen = Some(gen);
                     if applied {
                         logs.push(format!(
                             "[SysProxy] Системный прокси включён на 127.0.0.1:{local_port}",
@@ -571,7 +701,6 @@ impl CoreManager {
                 Err(e) => {
                     // Reporting "connected" here would silently send all traffic directly.
                     let _ = tokio::task::spawn_blocking(move || {
-                        let mut child = child;
                         sysproxy::disable_system_proxy();
                         let _ = child.kill();
                         let _ = child.wait();
@@ -590,15 +719,37 @@ impl CoreManager {
         let stop_flag_clone = stop_flag.clone();
         let secret_clone = clash_secret.clone();
 
+        let mut candidate = Some(RunningCore {
+            child,
+            system_proxy_enabled: sys_proxy_on,
+            sysproxy_gen,
+            clash_api_port,
+            clash_secret,
+            started_at_ms: now_unix_ms(),
+            stop_flag,
+        });
+
         if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some(RunningCore {
-                child,
-                system_proxy_enabled: sys_proxy_on,
-                clash_api_port,
-                clash_secret,
-                started_at_ms: now_unix_ms(),
-                stop_flag,
-            });
+            if !self.is_start_cancelled(start_epoch) {
+                *guard = candidate.take();
+            }
+        }
+
+        if let Some(mut aborted) = candidate {
+            let _ = tokio::task::spawn_blocking(move || {
+                if aborted.system_proxy_enabled {
+                    if let Some(gen) = aborted.sysproxy_gen {
+                        sysproxy::disable_system_proxy_for_session(gen);
+                    } else {
+                        sysproxy::disable_system_proxy();
+                    }
+                }
+                let _ = aborted.child.kill();
+                let _ = aborted.child.wait();
+            })
+            .await;
+            cleanup_runtime_files();
+            return Err("Запуск отменён остановкой ядра".to_string());
         }
 
         // Spawn live Clash API traffic reader (`GET /traffic` streams JSON lines every 1s)
@@ -1254,14 +1405,26 @@ fn is_pid_singbox(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "windows")]
-fn cleanup_orphaned_singbox_windows(exec_bin: &Path) {
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_windows_orphan_cleanup_script(exec_bin: &Path) -> String {
+    let proc_name = exec_bin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|s| s.rsplit(['/', '\\']).next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("sing-box.exe")
+        .replace('\'', "''");
     let target = exec_bin.display().to_string().replace('\'', "''");
-    let script = format!(
-        "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" -ErrorAction SilentlyContinue | \
+    format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='{proc_name}'\" -ErrorAction SilentlyContinue | \
          Where-Object {{ $_.ExecutablePath -eq '{target}' }} | \
          ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
-    );
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_orphaned_singbox_windows(exec_bin: &Path) {
+    let script = build_windows_orphan_cleanup_script(exec_bin);
     let _ = Command::new("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
@@ -1321,7 +1484,12 @@ const AD_TRACKER_DOMAINS: &[&str] = &[
 ];
 
 fn build_tls_object(proxy: &ProxyItem) -> Option<Value> {
-    let sec = proxy.security.as_deref().unwrap_or("none").to_lowercase();
+    let sec = proxy
+        .security
+        .as_deref()
+        .unwrap_or("none")
+        .trim()
+        .to_ascii_lowercase();
     if sec != "tls" && sec != "reality" {
         return None;
     }
@@ -1389,7 +1557,12 @@ fn build_tls_object(proxy: &ProxyItem) -> Option<Value> {
 }
 
 fn build_transport_object(proxy: &ProxyItem) -> Option<Value> {
-    let tr = proxy.transport.as_deref().unwrap_or("tcp").to_lowercase();
+    let tr = proxy
+        .transport
+        .as_deref()
+        .unwrap_or("tcp")
+        .trim()
+        .to_ascii_lowercase();
     match tr.as_str() {
         "ws" => {
             let mut obj = serde_json::Map::new();
@@ -1437,7 +1610,7 @@ fn build_transport_object(proxy: &ProxyItem) -> Option<Value> {
 
 /// Builds a sing-box outbound JSON object for any supported protocol.
 pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
-    let proto = proxy.protocol.trim().to_lowercase();
+    let proto = proxy.protocol.trim().to_ascii_lowercase();
     let mut obj = serde_json::Map::new();
     obj.insert("tag".to_string(), json!("proxy"));
     obj.insert("server".to_string(), json!(wire_host(&proxy.host)));
@@ -1461,8 +1634,14 @@ pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
             if let Some(uuid) = proxy.uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 obj.insert("uuid".to_string(), json!(uuid));
             }
-            let tr = proxy.transport.as_deref().map(|s| s.trim().to_lowercase());
-            let sec = proxy.security.as_deref().map(|s| s.trim().to_lowercase());
+            let tr = proxy
+                .transport
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase());
+            let sec = proxy
+                .security
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase());
             let allow_flow = matches!(tr.as_deref(), None | Some("") | Some("tcp"))
                 && matches!(sec.as_deref(), Some("tls") | Some("reality"));
             if allow_flow {
@@ -1508,7 +1687,7 @@ pub fn build_proxy_outbound(proxy: &ProxyItem) -> Value {
                 obj.insert("transport".to_string(), tr);
             }
         }
-        "shadowsocks" => {
+        "shadowsocks" | "ss" => {
             obj.insert("type".to_string(), json!("shadowsocks"));
             let method = proxy
                 .method
@@ -1575,17 +1754,13 @@ fn linux_resolv_has_loopback() -> bool {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn resolve_linux_upstream_dns() -> String {
-    let candidates = [
-        Path::new("/run/systemd/resolve/resolv.conf"),
-        Path::new("/etc/resolv.conf"),
-    ];
+fn resolve_linux_upstream_dns_from_paths(candidates: &[&Path]) -> (String, bool) {
     let mut first_v6: Option<IpAddr> = None;
     for path in candidates {
         for ip in parse_resolv_nameservers(path) {
             if is_usable_upstream_dns(ip) {
                 if ip.is_ipv4() {
-                    return ip.to_string();
+                    return (ip.to_string(), false);
                 }
                 if first_v6.is_none() {
                     first_v6 = Some(ip);
@@ -1594,9 +1769,37 @@ fn resolve_linux_upstream_dns() -> String {
         }
     }
     if let Some(v6) = first_v6 {
-        return v6.to_string();
+        return (v6.to_string(), false);
     }
-    "1.1.1.1".to_string()
+    ("1.1.1.1".to_string(), true)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_linux_upstream_dns() -> (String, bool) {
+    let candidates = [
+        Path::new("/run/systemd/resolve/resolv.conf"),
+        Path::new("/etc/resolv.conf"),
+    ];
+    resolve_linux_upstream_dns_from_paths(&candidates)
+}
+
+fn build_system_dns_remote(linux_upstream: Option<(&str, bool)>) -> Value {
+    if let Some((upstream, is_public_fallback)) = linux_upstream {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".to_string(), json!("udp"));
+        obj.insert("tag".to_string(), json!("dns-remote"));
+        obj.insert("server".to_string(), json!(upstream));
+        if is_public_fallback {
+            // Avoid leaking raw UDP/53 to 1.1.1.1 over ISP when resolv.conf had no usable DNS.
+            obj.insert("detour".to_string(), json!("proxy"));
+        }
+        Value::Object(obj)
+    } else {
+        json!({
+            "type": "local",
+            "tag": "dns-remote"
+        })
+    }
 }
 
 #[allow(dead_code)]
@@ -1642,18 +1845,11 @@ pub fn build_singbox_config_with_iface_and_secret(
             }));
         }
         "system" => {
-            if let Some(ref upstream) = linux_upstream {
-                dns_servers.push(json!({
-                    "type": "udp",
-                    "tag": "dns-remote",
-                    "server": upstream
-                }));
-            } else {
-                dns_servers.push(json!({
-                    "type": "local",
-                    "tag": "dns-remote"
-                }));
-            }
+            dns_servers.push(build_system_dns_remote(
+                linux_upstream
+                    .as_ref()
+                    .map(|(upstream, is_fallback)| (upstream.as_str(), *is_fallback)),
+            ));
         }
         _ => {
             dns_servers.push(json!({
@@ -1664,7 +1860,7 @@ pub fn build_singbox_config_with_iface_and_secret(
             }));
         }
     }
-    if let Some(ref upstream) = linux_upstream {
+    if let Some((ref upstream, _)) = linux_upstream {
         dns_servers.push(json!({
             "type": "udp",
             "tag": "dns-direct",
@@ -2262,6 +2458,7 @@ mod tests {
         RunningCore {
             child,
             system_proxy_enabled: false,
+            sysproxy_gen: None,
             clash_api_port: 0,
             clash_secret: String::new(),
             started_at_ms: 0,
@@ -2291,5 +2488,122 @@ mod tests {
         assert!(manager.session_died(&flag).await);
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(!manager.session_died(&flag).await);
+    }
+
+    #[test]
+    fn validates_and_normalizes_protocols_transports_and_security() {
+        // Unsupported protocol
+        let bad_proto = base_proxy("wireguard");
+        assert!(validate_proxy_item(&bad_proto).is_err());
+
+        // Unsupported transports explicitly rejected
+        for tr in ["xhttp", "splithttp", "httpupgrade", "kcp", "mkcp", "quic", "weird"] {
+            let mut p = base_proxy("vless");
+            p.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+            p.transport = Some(format!(" {tr} ").to_uppercase());
+            assert!(validate_proxy_item(&p).is_err(), "should reject {tr}");
+        }
+
+        // Case/whitespace normalization for valid VLESS WS TLS
+        let mut vless_ws = base_proxy("  VLESS ");
+        vless_ws.uuid = Some("11111111-1111-1111-1111-111111111111".to_string());
+        vless_ws.transport = Some(" WS ".to_string());
+        vless_ws.security = Some(" TLS ".to_string());
+        assert!(validate_proxy_item(&vless_ws).is_ok());
+        let out = build_proxy_outbound(&vless_ws);
+        assert_eq!(out["type"], "vless");
+        assert_eq!(out["transport"]["type"], "ws");
+        assert_eq!(out["tls"]["enabled"], true);
+
+        // SOCKS5 rejects TLS/Reality and non-tcp transport
+        let mut socks_tls = base_proxy("socks5");
+        socks_tls.security = Some("tls".to_string());
+        assert!(validate_proxy_item(&socks_tls).is_err());
+
+        let mut socks_ws = base_proxy("socks");
+        socks_ws.transport = Some("ws".to_string());
+        assert!(validate_proxy_item(&socks_ws).is_err());
+
+        // HTTP rejects non-tcp transport and reality
+        let mut http_ws = base_proxy("http");
+        http_ws.transport = Some("ws".to_string());
+        assert!(validate_proxy_item(&http_ws).is_err());
+
+        let mut http_reality = base_proxy("http");
+        http_reality.security = Some("reality".to_string());
+        http_reality.public_key = Some("abc".to_string());
+        assert!(validate_proxy_item(&http_reality).is_err());
+
+        // Shadowsocks ("ss" alias) works with password & rejects TLS/WS
+        let mut ss = base_proxy(" SS ");
+        ss.password = Some("secret".to_string());
+        assert!(validate_proxy_item(&ss).is_ok());
+        assert_eq!(build_proxy_outbound(&ss)["type"], "shadowsocks");
+
+        let mut ss_tls = ss.clone();
+        ss_tls.security = Some("tls".to_string());
+        assert!(validate_proxy_item(&ss_tls).is_err());
+
+        let mut ss_ws = ss;
+        ss_ws.transport = Some("ws".to_string());
+        assert!(validate_proxy_item(&ss_ws).is_err());
+
+        // Trojan + Reality remains supported when public_key is provided
+        let mut trojan_reality = base_proxy("trojan");
+        trojan_reality.password = Some("pw".to_string());
+        trojan_reality.security = Some("reality".to_string());
+        assert!(validate_proxy_item(&trojan_reality).is_err());
+        trojan_reality.public_key = Some("pbk123".to_string());
+        assert!(validate_proxy_item(&trojan_reality).is_ok());
+    }
+
+    #[test]
+    fn builds_dynamic_windows_orphan_cleanup_script() {
+        let bin = Path::new(r"C:\Program Files\Sweek's\binaries\sing-box-x86_64-pc-windows-msvc.exe");
+        let script = build_windows_orphan_cleanup_script(bin);
+        assert!(script.contains("Name='sing-box-x86_64-pc-windows-msvc.exe'"));
+        assert!(script.contains(r"ExecutablePath -eq 'C:\Program Files\Sweek''s\binaries\sing-box-x86_64-pc-windows-msvc.exe'"));
+
+        let bin2 = Path::new(r"D:\Sweek\sing-box.exe");
+        let script2 = build_windows_orphan_cleanup_script(bin2);
+        assert!(script2.contains("Name='sing-box.exe'"));
+    }
+
+    #[test]
+    fn linux_system_dns_fallback_detours_through_proxy() {
+        let dir = std::env::temp_dir().join(format!("sweek-dns-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        // Case 1: Only loopback in resolv.conf -> falls back to 1.1.1.1 with detour: proxy
+        let loopback_conf = dir.join("resolv_loopback.conf");
+        fs::write(&loopback_conf, "nameserver 127.0.0.53\n").expect("write");
+        let (upstream, is_fallback) = resolve_linux_upstream_dns_from_paths(&[&loopback_conf]);
+        assert_eq!(upstream, "1.1.1.1");
+        assert!(is_fallback);
+        let remote_fb = build_system_dns_remote(Some((&upstream, is_fallback)));
+        assert_eq!(remote_fb["server"], "1.1.1.1");
+        assert_eq!(remote_fb["detour"], "proxy");
+
+        // Case 2: Usable ISP/LAN resolver in resolv.conf -> no detour
+        let isp_conf = dir.join("resolv_isp.conf");
+        fs::write(&isp_conf, "nameserver 192.168.1.1\n").expect("write");
+        let (upstream2, is_fallback2) = resolve_linux_upstream_dns_from_paths(&[&isp_conf]);
+        assert_eq!(upstream2, "192.168.1.1");
+        assert!(!is_fallback2);
+        let remote_isp = build_system_dns_remote(Some((&upstream2, is_fallback2)));
+        assert_eq!(remote_isp["server"], "192.168.1.1");
+        assert!(remote_isp.get("detour").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_increments_epoch_to_cancel_inflight_start() {
+        let manager = CoreManager::new();
+        let initial_epoch = manager.stop_epoch.load(std::sync::atomic::Ordering::Acquire);
+        assert!(!manager.is_start_cancelled(initial_epoch));
+        manager.stop(None);
+        assert!(manager.is_start_cancelled(initial_epoch));
     }
 }

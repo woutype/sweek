@@ -203,7 +203,10 @@ export function App() {
   const toggleConnectRef = useRef<() => void>(() => {});
   const latestDataRef = useRef<AppData>(data);
   const connectionStateRef = useRef<ConnectionState>("disconnected");
-  connectionStateRef.current = connectionState;
+  const setConnState = useCallback((next: ConnectionState) => {
+    connectionStateRef.current = next;
+    setConnectionState(next);
+  }, []);
   /** Serializes startCore / stopCore lifecycle transitions in strict FIFO order. */
   const coreQueueRef = useRef<Promise<void>>(Promise.resolve());
   /** Incremented on every connect/disconnect/hot-reload/switch-while-connecting; stale async steps bail out. */
@@ -219,10 +222,17 @@ export function App() {
 
   /** Set when state failed to load: saving would overwrite the user's data with defaults. */
   const persistBlockedRef = useRef(false);
+  /** Serializes saveAppData writes in strict FIFO order, always reading latestDataRef when executed. */
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  const persist = useCallback(async () => {
-    if (persistBlockedRef.current) return;
-    await saveAppData(latestDataRef.current);
+  const persist = useCallback((): Promise<void> => {
+    const run = async () => {
+      if (persistBlockedRef.current) return;
+      await saveAppData(latestDataRef.current);
+    };
+    const next = persistQueueRef.current.then(run, run);
+    persistQueueRef.current = next;
+    return next;
   }, []);
 
   const flushPersistence = useCallback(async () => {
@@ -339,7 +349,7 @@ export function App() {
           // The running core already uses this config: don't hot-reload it on hydration.
           prevSignatureRef.current = computeCoreConfigSignature(hydrated);
           syncLiveStatsConnection("connected", startedAtMs);
-          setConnectionState("connected");
+          setConnState("connected");
         }
         setData(hydrated);
         setLoaded(true);
@@ -385,6 +395,7 @@ export function App() {
     let cancelled = false;
 
     void onUpdateProgress((progress) => {
+      if (cancelled) return;
       setUpdateProgress({
         ...progress,
         version: updateVersionRef.current,
@@ -396,6 +407,7 @@ export function App() {
 
     const timer = window.setTimeout(() => {
       void checkForUpdate().then((info) => {
+        if (cancelled) return;
         if (info?.hasUpdate && info.downloadUrl && info.assetName) {
           updateVersionRef.current = info.latestVersion;
           setUpdateProgress({
@@ -405,13 +417,13 @@ export function App() {
             version: info.latestVersion,
           });
           void installUpdate(info.downloadUrl, info.assetName).catch((err) => {
+            if (cancelled) return;
             setUpdateProgress({
               stage: "error",
               percent: 0,
               message: `Ошибка автообновления: ${String(err)}`,
               version: info.latestVersion,
             });
-            showToast(`Ошибка автообновления: ${String(err)}`);
           });
         }
       });
@@ -490,7 +502,7 @@ export function App() {
     let disposed = false;
     void onCoreStopped(() => {
       connectAttemptRef.current++;
-      setConnectionState("disconnected");
+      setConnState("disconnected");
       showToast("Соединение остановлено ядром sing-box");
     }).then((fn) => {
       if (disposed) fn();
@@ -649,7 +661,7 @@ export function App() {
           }
         } catch (err) {
           if (attempt !== connectAttemptRef.current) return;
-          setConnectionState("disconnected");
+          setConnState("disconnected");
           handleCoreStartError(err);
         }
       });
@@ -741,7 +753,7 @@ export function App() {
         window.clearTimeout(reloadCoreTimerRef.current);
         reloadCoreTimerRef.current = null;
       }
-      setConnectionState("disconnected");
+      setConnState("disconnected");
       resetTotalTraffic();
       await enqueueCoreOp(async () => {
         await stopCore().catch(() => {});
@@ -758,7 +770,7 @@ export function App() {
       return;
     }
 
-    setConnectionState("connecting");
+    setConnState("connecting");
 
     // A rejected IPC call must not leave the UI stuck in "connecting".
     const testRes = await testProxyConnection(initialProxy).catch(
@@ -767,7 +779,7 @@ export function App() {
     // User pressed "disconnect" or switched active proxy while test was running.
     if (isCancelled() || latestDataRef.current.activeProxyId !== initialProxy.id) {
       if (!isCancelled()) {
-        setConnectionState("disconnected");
+        setConnState("disconnected");
       }
       return;
     }
@@ -779,7 +791,7 @@ export function App() {
           p.id === initialProxy.id ? { ...p, lastError: errMsg } : p
         ),
       }));
-      setConnectionState("disconnected");
+      setConnState("disconnected");
       showToast(`Не удалось подключиться к прокси: ${errMsg}`);
       return;
     }
@@ -808,7 +820,7 @@ export function App() {
       const proxy = latest.proxies.find((p) => p.id === latest.activeProxyId);
       if (!proxy || proxy.id !== initialProxy.id) {
         if (!isCancelled()) {
-          setConnectionState("disconnected");
+          setConnState("disconnected");
         }
         return;
       }
@@ -820,10 +832,10 @@ export function App() {
           return;
         }
         resetTotalTraffic();
-        setConnectionState("connected");
+        setConnState("connected");
       } catch (err) {
         if (isCancelled()) return;
-        setConnectionState("disconnected");
+        setConnState("disconnected");
         handleCoreStartError(err);
       }
     });
@@ -841,7 +853,7 @@ export function App() {
         connectionStateRef.current === "connecting"
       ) {
         connectAttemptRef.current++;
-        setConnectionState("disconnected");
+        setConnState("disconnected");
         void enqueueCoreOp(() => stopCore().catch(() => {}));
       }
       mutateAndPersist((prev) => ({ ...prev, activeProxyId }));
@@ -880,7 +892,7 @@ export function App() {
         window.clearTimeout(reloadCoreTimerRef.current);
         reloadCoreTimerRef.current = null;
       }
-      setConnectionState("disconnected");
+      setConnState("disconnected");
       resetTotalTraffic();
       void enqueueCoreOp(() => stopCore().catch(() => {}));
     }
@@ -1104,6 +1116,7 @@ export function App() {
                   showToast(`Не удалось перезапустить для обновления: ${String(err)}`);
                 });
               }}
+              onDismissUpdate={() => setUpdateProgress(null)}
             />
           )}
         </main>
@@ -1117,17 +1130,30 @@ export function App() {
                   ? `Обновление v${updateProgress.version}`
                   : "Обновление Sweek"}
               </span>
-              <span
-                className={`font-num font-bold shrink-0 ${
-                  updateProgress.stage === "error"
-                    ? "text-[var(--danger)]"
-                    : updateProgress.percent >= 100
-                      ? "text-[var(--success)]"
-                      : "text-[var(--accent)]"
-                }`}
-              >
-                {updateProgress.percent}%
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={`font-num font-bold ${
+                    updateProgress.stage === "error"
+                      ? "text-[var(--danger)]"
+                      : updateProgress.percent >= 100
+                        ? "text-[var(--success)]"
+                        : "text-[var(--accent)]"
+                  }`}
+                >
+                  {updateProgress.percent}%
+                </span>
+                {updateProgress.stage === "error" && (
+                  <button
+                    type="button"
+                    onClick={() => setUpdateProgress(null)}
+                    aria-label="Закрыть"
+                    title="Закрыть"
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/10 active:scale-90 transition-[background-color,color,transform] cursor-pointer"
+                  >
+                    <CloseIcon className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div

@@ -63,7 +63,17 @@ export function Requests({
   );
 
   const isConnected = connectionState === "connected";
+  const isConnectedRef = useRef(isConnected);
+  isConnectedRef.current = isConnected;
+  const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -77,8 +87,8 @@ export function Requests({
     setVisibleLimit(PAGE_SIZE);
   }, [search]);
 
-  const refreshConnections = useCallback(async () => {
-    if (!isConnected) {
+  const refreshConnections = useCallback(async (isCancelled?: () => boolean) => {
+    if (!isConnectedRef.current) {
       setConnections([]);
       return;
     }
@@ -86,13 +96,14 @@ export function Requests({
     inFlightRef.current = true;
     try {
       const list = await fetchConnections();
+      if (!mountedRef.current || !isConnectedRef.current || isCancelled?.()) return;
       setConnections(list);
     } catch {
       // Keep last known list if core is momentarily restarting
     } finally {
       inFlightRef.current = false;
     }
-  }, [isConnected]);
+  }, []);
 
   useEffect(() => {
     if (!isConnected) {
@@ -100,12 +111,21 @@ export function Requests({
       return;
     }
     if (!isVisible) return;
-    void refreshConnections();
-    if (!autoRefresh) return;
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+    void refreshConnections(isCancelled);
+    if (!autoRefresh) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(() => {
-      void refreshConnections();
+      void refreshConnections(isCancelled);
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [isConnected, autoRefresh, isVisible, refreshConnections]);
 
   const handleManualRefresh = async () => {

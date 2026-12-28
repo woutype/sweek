@@ -3,7 +3,12 @@ use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static SYSPROXY_LOCK: Mutex<()> = Mutex::new(());
+static SYSPROXY_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -16,12 +21,26 @@ fn marker_path() -> PathBuf {
     storage::data_file_path().with_file_name("system-proxy.active")
 }
 
-/// Enables OS-level System Proxy pointing to `127.0.0.1:{port}`.
-/// `Ok(false)` means no supported desktop settings backend was found.
-pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> {
+/// Enables OS-level System Proxy pointing to `127.0.0.1:{port}` and returns `(applied, session_gen)`.
+/// `Ok((false, gen))` means no supported desktop settings backend was found.
+pub fn enable_system_proxy_for_session(port: u16, lan_bypass: bool) -> Result<(bool, u64), String> {
+    let _guard = SYSPROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gen = SYSPROXY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     // Written BEFORE touching OS settings so partial failures and crashes are still cleaned up.
     storage::write_private_file(&marker_path(), port.to_string().as_bytes())
         .map_err(|e| format!("Не удалось сохранить состояние системного прокси: {e}"))?;
+    let applied = apply_enable_os_proxy(port, lan_bypass)?;
+    Ok((applied, gen))
+}
+
+/// Enables OS-level System Proxy pointing to `127.0.0.1:{port}`.
+/// `Ok(false)` means no supported desktop settings backend was found.
+#[allow(dead_code)]
+pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> {
+    enable_system_proxy_for_session(port, lan_bypass).map(|(applied, _)| applied)
+}
+
+fn apply_enable_os_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     {
         enable_linux_proxy(port, lan_bypass)
@@ -36,20 +55,43 @@ pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> 
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = lan_bypass;
+        let _ = (port, lan_bypass);
         Ok(false)
     }
 }
 
 /// Restores settings left behind by a crashed session (nothing listens on the recorded port).
 pub fn recover_stale_system_proxy() {
+    let _guard = SYSPROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     recover_stale_at(&marker_path(), restore_os_proxy);
 }
 
 /// Disables OS-level System Proxy, but only if Sweek enabled it: a proxy configured by the
 /// user or another program is never touched.
 pub fn disable_system_proxy() {
+    let _guard = SYSPROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    SYSPROXY_GEN.fetch_add(1, Ordering::AcqRel);
     disable_at(&marker_path(), restore_os_proxy);
+}
+
+/// Disables OS-level System Proxy only if `expected_gen` is still the active generation.
+/// Prevents a detached dead-child cleanup thread from disabling a newer session's proxy.
+pub fn disable_system_proxy_for_session(expected_gen: u64) {
+    let _guard = SYSPROXY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    disable_if_gen_at(&marker_path(), &SYSPROXY_GEN, expected_gen, restore_os_proxy);
+}
+
+fn disable_if_gen_at(
+    marker: &Path,
+    gen_counter: &AtomicU64,
+    expected_gen: u64,
+    restore: impl FnOnce(),
+) -> bool {
+    if gen_counter.load(Ordering::Acquire) != expected_gen {
+        return false;
+    }
+    disable_at(marker, restore);
+    true
 }
 
 fn recover_stale_at(marker: &Path, restore: impl FnOnce()) {
@@ -240,15 +282,21 @@ fn refresh_wininet() {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn enable_windows_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_proxy_values(port: u16, lan_bypass: bool) -> (String, &'static str) {
     let server = format!("127.0.0.1:{port}");
     let override_list = if lan_bypass {
         "localhost;127.*;::1;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;fc00::/7;fe80::/10;<local>"
     } else {
         "localhost;127.*;::1;<local>"
     };
+    (server, override_list)
+}
+
+#[cfg(target_os = "windows")]
+fn enable_windows_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let (server, override_list) = windows_proxy_values(port, lan_bypass);
 
     run_reg(&["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])?;
     run_reg(&["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &server, "/f"])?;
@@ -413,5 +461,34 @@ mod tests {
         assert_eq!(recover(&marker), 0);
         assert!(marker.exists());
         let _ = fs::remove_file(marker);
+    }
+
+    #[test]
+    fn stale_generation_does_not_disable_newer_session_proxy() {
+        let marker = temp_marker("gen", Some("10811"));
+        let gen_counter = AtomicU64::new(2);
+        let calls = Cell::new(0);
+        let disabled = disable_if_gen_at(&marker, &gen_counter, 1, || calls.set(calls.get() + 1));
+        assert!(!disabled);
+        assert_eq!(calls.get(), 0);
+        assert!(marker.exists());
+
+        let disabled_current =
+            disable_if_gen_at(&marker, &gen_counter, 2, || calls.set(calls.get() + 1));
+        assert!(disabled_current);
+        assert_eq!(calls.get(), 1);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn formats_windows_registry_proxy_values() {
+        let (server, bypass_on) = windows_proxy_values(10811, true);
+        assert_eq!(server, "127.0.0.1:10811");
+        assert!(bypass_on.contains("192.168.*;"));
+        assert!(bypass_on.ends_with("<local>"));
+
+        let (server2, bypass_off) = windows_proxy_values(20808, false);
+        assert_eq!(server2, "127.0.0.1:20808");
+        assert_eq!(bypass_off, "localhost;127.*;::1;<local>");
     }
 }

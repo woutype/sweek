@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatedModal } from "./AnimatedModal";
 import { GlassDropdown } from "./GlassDropdown";
 import {
@@ -12,7 +12,7 @@ import {
 import { ProxyItem, ProxyProtocol } from "../types";
 import {
   isSubscriptionUrl,
-  parseProxyInput,
+  parseProxyInputDetailed,
   protocolLabel,
   stripIpv6Brackets,
 } from "../utils/proxyParser";
@@ -80,31 +80,62 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
   const [busySub, setBusySub] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Live auto-detection preview badge for pasted string/link
-  const detectedBadge = useMemo(() => {
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    cancelledRef.current = !open;
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, []);
+
+  // Live auto-detection preview badge & parser warnings/errors for pasted string/link
+  const stringPreview = useMemo(() => {
     const trimmed = rawInput.trim();
-    if (!trimmed) return null;
+    if (!trimmed) {
+      return { badge: null as string | null, warnings: [] as string[], errors: [] as string[], itemCount: 0, subCount: 0 };
+    }
     const lines = trimmed
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     const subCount = lines.filter(isSubscriptionUrl).length;
+    const directLines = lines.filter((l) => !isSubscriptionUrl(l));
+    const parsed =
+      directLines.length > 0
+        ? parseProxyInputDetailed(directLines.join("\n"))
+        : { items: [], warnings: [], errors: [] };
+
+    let badge: string | null = null;
     if (subCount > 0) {
-      return subCount === 1 ? "Подписка (URL)" : `Подписки: ${subCount}`;
+      badge = subCount === 1 ? "Подписка (URL)" : `Подписки: ${subCount}`;
+    } else if (parsed.items.length === 1) {
+      badge = `Определён: ${protocolLabel(parsed.items[0].protocol)}`;
+    } else if (parsed.items.length > 1) {
+      const protos = Array.from(new Set(parsed.items.map((p) => protocolLabel(p.protocol)))).join(", ");
+      badge = `Найдено: ${parsed.items.length} (${protos})`;
     }
-    const parsed = parseProxyInput(trimmed);
-    if (parsed.length === 0) return null;
-    if (parsed.length === 1) {
-      return `Определён: ${protocolLabel(parsed[0].protocol)}`;
-    }
-    const protos = Array.from(new Set(parsed.map((p) => protocolLabel(p.protocol)))).join(", ");
-    return `Найдено: ${parsed.length} (${protos})`;
+
+    return {
+      badge,
+      warnings: parsed.warnings,
+      errors: parsed.errors,
+      itemCount: parsed.items.length,
+      subCount,
+    };
   }, [rawInput]);
+
+  const detectedBadge = stringPreview.badge;
 
   const resolveDraftItems = async (): Promise<ProxyItem[] | null> => {
     setError(null);
+    setWarning(null);
     if (mode === "string") {
       const lines = rawInput
         .split(/\r?\n/)
@@ -114,9 +145,20 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
       const subUrls = lines.filter(isSubscriptionUrl);
       const directLines = lines.filter((l) => !isSubscriptionUrl(l));
 
-      let collected: ProxyItem[] = [];
+      const collected: ProxyItem[] = [];
+      const parseWarnings: string[] = [];
+      const parseErrors: string[] = [];
+      const pushUnique = (target: string[], entries: string[]) => {
+        for (const entry of entries) {
+          if (!target.includes(entry)) target.push(entry);
+        }
+      };
+
       if (directLines.length > 0) {
-        collected = parseProxyInput(directLines.join("\n"), linkName);
+        const directRes = parseProxyInputDetailed(directLines.join("\n"), linkName);
+        collected.push(...directRes.items);
+        pushUnique(parseWarnings, directRes.warnings);
+        pushUnique(parseErrors, directRes.errors);
       }
 
       if (subUrls.length > 0) {
@@ -124,22 +166,40 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
         try {
           for (const url of subUrls) {
             const body = await fetchSubscription(url);
-            const fromSub = parseProxyInput(body);
-            collected.push(...fromSub);
+            if (cancelledRef.current) return null;
+            const fromSub = parseProxyInputDetailed(body);
+            collected.push(...fromSub.items);
+            pushUnique(parseWarnings, fromSub.warnings);
+            pushUnique(parseErrors, fromSub.errors);
           }
         } catch (err) {
+          if (cancelledRef.current) return null;
           setError(String(err));
           return null;
         } finally {
-          setBusySub(false);
+          if (!cancelledRef.current) {
+            setBusySub(false);
+          }
         }
       }
 
+      if (cancelledRef.current) return null;
+
       if (collected.length === 0) {
         setError(
-          "Не удалось распознать прокси. Поддерживаются ip:port:user:pass, socks5://, http://, vless://, vmess://, trojan://, ss:// и URL подписок."
+          parseErrors.length > 0
+            ? parseErrors.join(" • ")
+            : "Не удалось распознать прокси. Поддерживаются ip:port:user:pass, socks5://, http://, vless://, vmess://, trojan://, ss:// и URL подписок."
         );
         return null;
+      }
+
+      if (parseWarnings.length > 0 || parseErrors.length > 0) {
+        const notices = [
+          ...parseWarnings,
+          ...parseErrors.map((e) => `Часть записей отклонена: ${e}`),
+        ];
+        setWarning(notices.join(" • "));
       }
       return collected;
     }
@@ -238,24 +298,28 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
+      if (cancelledRef.current) return;
       if (text) {
         setRawInput(text);
         setError(null);
+        setWarning(null);
       }
     } catch {
+      if (cancelledRef.current) return;
       setError("Не удалось прочитать буфер обмена — вставьте через Ctrl+V");
     }
   };
 
   const handleTest = async () => {
     const items = await resolveDraftItems();
-    if (!items || items.length === 0) return;
+    if (cancelledRef.current || !items || items.length === 0) return;
 
     setTesting(true);
     setTestNotice(null);
     try {
       const target = items[0];
       const res = await testProxyConnection(target);
+      if (cancelledRef.current) return;
       if (res.ok) {
         const speedPart =
           res.speedMbps != null ? ` • ${res.speedMbps.toFixed(1)} МБ/с` : "";
@@ -271,9 +335,12 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
         });
       }
     } catch (err) {
+      if (cancelledRef.current) return;
       setTestNotice({ ok: false, text: String(err) });
     } finally {
-      setTesting(false);
+      if (!cancelledRef.current) {
+        setTesting(false);
+      }
     }
   };
 
@@ -308,12 +375,46 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
     }
   };
 
+  const liveError =
+    mode === "string" &&
+    stringPreview.itemCount === 0 &&
+    stringPreview.subCount === 0 &&
+    stringPreview.errors.length > 0
+      ? stringPreview.errors.join(" • ")
+      : null;
+
+  const liveWarning =
+    mode === "string" &&
+    (stringPreview.warnings.length > 0 ||
+      ((stringPreview.itemCount > 0 || stringPreview.subCount > 0) &&
+        stringPreview.errors.length > 0))
+      ? [
+          ...stringPreview.warnings,
+          ...stringPreview.errors.map((e) => `Часть записей отклонена: ${e}`),
+        ].join(" • ")
+      : null;
+
+  const displayedError = error ?? liveError;
+  const displayedWarning = warning ?? liveWarning;
+
   return (
-    <AnimatedModal open={open} onClose={onClose} maxWidthClass="max-w-[460px]">
+    <AnimatedModal
+      open={open}
+      onClose={() => {
+        cancelledRef.current = true;
+        onClose();
+      }}
+      maxWidthClass="max-w-[460px]"
+    >
       {(requestClose) => {
+        const handleClose = () => {
+          cancelledRef.current = true;
+          requestClose();
+        };
+
         const handleSave = async () => {
           const items = await resolveDraftItems();
-          if (!items) return;
+          if (cancelledRef.current || !items) return;
           onSave(items, isEdit);
           requestClose();
         };
@@ -327,7 +428,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
               </h2>
               <button
                 type="button"
-                onClick={requestClose}
+                onClick={handleClose}
                 aria-label="Закрыть"
                 title="Закрыть"
                 className="pill-control w-9 h-9 flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -355,6 +456,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                     onClick={() => {
                       setMode("string");
                       setError(null);
+                      setWarning(null);
                     }}
                     className={`relative z-10 h-[34px] rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
                       mode === "string"
@@ -369,6 +471,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                     onClick={() => {
                       setMode("manual");
                       setError(null);
+                      setWarning(null);
                     }}
                     className={`relative z-10 h-[34px] rounded-full text-[13px] font-semibold transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
                       mode === "manual"
@@ -390,7 +493,11 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                     <textarea
                       rows={4}
                       value={rawInput}
-                      onChange={(e) => setRawInput(e.target.value)}
+                      onChange={(e) => {
+                      setRawInput(e.target.value);
+                      if (error) setError(null);
+                      if (warning) setWarning(null);
+                    }}
                       placeholder={
                         "Вставьте любую ссылку или список:\nvless://...  •  vmess://...  •  trojan://...  •  ss://...\n187.15.62.229:64113:user:pass  •  socks5://...\nили https://... (подписка)"
                       }
@@ -764,7 +871,19 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
               )}
             </div>
 
-            {error && (
+            {displayedWarning && (
+              <div
+                style={{
+                  backgroundColor: "var(--warn-soft)",
+                  borderTop: "2px solid var(--warn-border)",
+                  color: "var(--warn)",
+                }}
+                className="mt-3 shrink-0 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
+              >
+                {displayedWarning}
+              </div>
+            )}
+            {displayedError && (
               <div
                 style={{
                   backgroundColor: "var(--danger-soft)",
@@ -773,7 +892,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                 }}
                 className="mt-3 shrink-0 animate-chip-pop rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium text-center"
               >
-                {error}
+                {displayedError}
               </div>
             )}
             {testNotice && (
