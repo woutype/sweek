@@ -673,7 +673,6 @@ nohup "$exe" >/dev/null 2>&1 &
                  Remove-Item -Force '{inst}' -ErrorAction SilentlyContinue; \
                  $exe = '{cur}'; if (-not $exe -or -not (Test-Path $exe)) {{ $exe = Join-Path $env:LOCALAPPDATA 'Sweek\\Sweek.exe' }}; \
                  if (Test-Path $exe) {{ Start-Process -FilePath $exe }}",
-                pid = pid,
                 inst = ps_quote(&file_path.display().to_string()),
                 cur = current
             );
@@ -704,7 +703,6 @@ nohup "$exe" >/dev/null 2>&1 &
                  Remove-Item -Recurse -Force '{ext}' -ErrorAction SilentlyContinue; \
                  Remove-Item -Force '{zip}' -ErrorAction SilentlyContinue; \
                  Start-Process -FilePath '{exe}'",
-                pid = pid,
                 ext = ps_quote(&extract_dir.display().to_string()),
                 zip = ps_quote(&file_path.display().to_string()),
                 dst = ps_quote(&install_dir.display().to_string()),

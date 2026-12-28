@@ -674,7 +674,7 @@ fn create_desktop_shortcut(logs: State<LogState>) -> Result<String, String> {
         }
         let msg = format!("Ярлык создан: {}", lnk_path.display());
         logs.push(format!("[Shortcut] {msg}"));
-        return Ok(msg);
+        Ok(msg)
     }
 
     #[cfg(target_os = "macos")]
@@ -704,7 +704,7 @@ fn create_desktop_shortcut(logs: State<LogState>) -> Result<String, String> {
 
         let msg = format!("Ярлык создан: {}", link_path.display());
         logs.push(format!("[Shortcut] {msg}"));
-        return Ok(msg);
+        Ok(msg)
     }
 }
 
