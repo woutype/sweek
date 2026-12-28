@@ -1882,10 +1882,21 @@ mod tests {
         }
     }
 
-    fn check_with_singbox(cfg: &Value) {
-        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    fn test_singbox_binary() -> PathBuf {
+        let name = if cfg!(target_os = "windows") {
+            "sing-box-x86_64-pc-windows-msvc.exe"
+        } else if cfg!(target_os = "macos") {
+            "sing-box-aarch64-apple-darwin"
+        } else {
+            "sing-box-x86_64-unknown-linux-gnu"
+        };
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
-            .join("sing-box-x86_64-unknown-linux-gnu");
+            .join(name)
+    }
+
+    fn check_with_singbox(cfg: &Value) {
+        let bin = test_singbox_binary();
         if !bin.is_file() {
             return;
         }
@@ -2058,9 +2069,7 @@ mod tests {
 
     #[test]
     fn singbox_dns_rules_and_all_protocols_start_cleanly() {
-        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("binaries")
-            .join("sing-box-x86_64-unknown-linux-gnu");
+        let bin = test_singbox_binary();
         if !bin.is_file() {
             return;
         }
