@@ -590,7 +590,7 @@ fn ps_quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-fn apply_update_and_relaunch(file_path: &PathBuf, asset_name: &str) -> Result<(), String> {
+fn apply_update_and_relaunch(file_path: &Path, asset_name: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
