@@ -1,11 +1,12 @@
 {
   "name": "sweek",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test:parser": "node scripts/test-proxy-parser.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

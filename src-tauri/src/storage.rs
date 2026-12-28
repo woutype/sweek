@@ -117,16 +117,22 @@ pub fn load_app_data() -> AppData {
     data
 }
 
+/// Parses the data file, tolerating the UTF-8 BOM that some editors (Notepad) add.
+fn decode_app_data(bytes: &[u8]) -> serde_json::Result<AppData> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
 fn load_unlocked() -> AppData {
     let path = data_file_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        match serde_json::from_str::<AppData>(&raw) {
+    // Read raw bytes: a file with broken encoding must be backed up too, not silently dropped.
+    if let Ok(raw) = fs::read(&path) {
+        match decode_app_data(&raw) {
             Ok(data) => return data,
-            Err(_) if !raw.trim().is_empty() => {
+            Err(_) if !raw.iter().all(u8::is_ascii_whitespace) => {
                 // Keep a copy of the unreadable file: the next save would otherwise
                 // silently replace the user's proxies and settings with defaults.
                 let backup = path.with_extension("json.corrupt.bak");
-                let _ = write_private_file(&backup, raw.as_bytes());
+                let _ = write_private_file(&backup, &raw);
             }
             Err(_) => {}
         }
@@ -196,4 +202,16 @@ pub fn save_window_bounds(bounds: WindowBounds) {
         *cached = current.window.clone();
     }
     let _ = write_atomic_unlocked(&current);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_data_file_with_bom_and_rejects_broken_bytes() {
+        let data = decode_app_data(b"\xEF\xBB\xBF{\"activeProxyId\":\"a\"}").expect("bom");
+        assert_eq!(data.active_proxy_id.as_deref(), Some("a"));
+        assert!(decode_app_data(b"\xFF\xFE{}").is_err());
+    }
 }

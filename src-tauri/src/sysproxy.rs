@@ -1,4 +1,9 @@
+use crate::storage;
+use std::fs;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -6,29 +11,70 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+/// Exists while Sweek owns the OS proxy settings; holds the local port it pointed them at.
+fn marker_path() -> PathBuf {
+    storage::data_file_path().with_file_name("system-proxy.active")
+}
+
 /// Enables OS-level System Proxy pointing to `127.0.0.1:{port}`.
-pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
+/// `Ok(false)` means no supported desktop settings backend was found.
+pub fn enable_system_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> {
+    // Written BEFORE touching OS settings so partial failures and crashes are still cleaned up.
+    storage::write_private_file(&marker_path(), port.to_string().as_bytes())
+        .map_err(|e| format!("Не удалось сохранить состояние системного прокси: {e}"))?;
     #[cfg(target_os = "linux")]
     {
         enable_linux_proxy(port, lan_bypass)
     }
     #[cfg(target_os = "windows")]
     {
-        enable_windows_proxy(port, lan_bypass)
+        enable_windows_proxy(port, lan_bypass).map(|()| true)
     }
     #[cfg(target_os = "macos")]
     {
-        enable_macos_proxy(port, lan_bypass)
+        enable_macos_proxy(port, lan_bypass).map(|()| true)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (port, lan_bypass);
-        Ok(())
+        let _ = lan_bypass;
+        Ok(false)
     }
 }
 
-/// Disables OS-level System Proxy cleanly (called on Disconnect and on App Exit).
+/// Restores settings left behind by a crashed session (nothing listens on the recorded port).
+pub fn recover_stale_system_proxy() {
+    recover_stale_at(&marker_path(), restore_os_proxy);
+}
+
+/// Disables OS-level System Proxy, but only if Sweek enabled it: a proxy configured by the
+/// user or another program is never touched.
 pub fn disable_system_proxy() {
+    disable_at(&marker_path(), restore_os_proxy);
+}
+
+fn recover_stale_at(marker: &Path, restore: impl FnOnce()) {
+    let Ok(raw) = fs::read_to_string(marker) else {
+        return;
+    };
+    let alive = raw.trim().parse::<u16>().is_ok_and(|port| {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+    });
+    if !alive {
+        disable_at(marker, restore);
+    }
+}
+
+fn disable_at(marker: &Path, restore: impl FnOnce()) {
+    if !marker.exists() {
+        return;
+    }
+    restore();
+    // A leftover marker only causes one more (harmless) disable on the next stop.
+    let _ = fs::remove_file(marker);
+}
+
+fn restore_os_proxy() {
     #[cfg(target_os = "linux")]
     {
         disable_linux_proxy();
@@ -46,7 +92,7 @@ pub fn disable_system_proxy() {
 // ======================= LINUX =======================
 
 #[cfg(target_os = "linux")]
-fn enable_linux_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
+fn enable_linux_proxy(port: u16, lan_bypass: bool) -> Result<bool, String> {
     let port_str = port.to_string();
     let mut applied = false;
 
@@ -118,11 +164,8 @@ fn enable_linux_proxy(port: u16, lan_bypass: bool) -> Result<(), String> {
         applied = true;
     }
 
-    if !applied {
-        // Even on minimal WMs (Hyprland/i3/Sway), local mixed port 127.0.0.1:{port} is still active
-        return Ok(());
-    }
-    Ok(())
+    // On minimal WMs (Hyprland/i3/Sway) the local mixed port is still usable manually.
+    Ok(applied)
 }
 
 #[cfg(target_os = "linux")]
@@ -320,5 +363,55 @@ fn disable_macos_proxy() {
         let _ = Command::new("networksetup")
             .args(["-setsocksfirewallproxystate", &svc, "off"])
             .output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::net::TcpListener;
+
+    fn temp_marker(name: &str, content: Option<&str>) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("sweek-marker-{}-{name}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        if let Some(text) = content {
+            fs::write(&path, text).expect("write marker");
+        }
+        path
+    }
+
+    /// Runs recovery with a fake restore and reports how often it was called.
+    fn recover(marker: &Path) -> u32 {
+        let calls = Cell::new(0);
+        recover_stale_at(marker, || calls.set(calls.get() + 1));
+        calls.get()
+    }
+
+    #[test]
+    fn keeps_foreign_proxy_without_marker() {
+        let marker = temp_marker("absent", None);
+        assert_eq!(recover(&marker), 0);
+        disable_at(&marker, || panic!("must not touch a proxy Sweek did not set"));
+    }
+
+    #[test]
+    fn restores_when_marker_port_is_dead_or_marker_is_corrupted() {
+        // Nothing can listen on port 0, so it is a deterministic dead port.
+        for (name, content) in [("dead", "0"), ("corrupt", "not-a-port")] {
+            let marker = temp_marker(name, Some(content));
+            assert_eq!(recover(&marker), 1, "{name}");
+            assert!(!marker.exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn keeps_proxy_while_marker_port_is_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port().to_string();
+        let marker = temp_marker("alive", Some(&port));
+        assert_eq!(recover(&marker), 0);
+        assert!(marker.exists());
+        let _ = fs::remove_file(marker);
     }
 }

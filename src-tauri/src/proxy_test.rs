@@ -2,8 +2,8 @@ use crate::core as sweek_core;
 use crate::models::{ProxyItem, ProxyTestResult};
 use crate::storage;
 use serde::Deserialize;
-use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const MAX_SUBSCRIPTION_BYTES: usize = 10 * 1024 * 1024;
+/// The UDP probe runs next to the ping/speed test, which normally takes longer than this.
+const UDP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -41,6 +43,7 @@ fn fail_result(msg: impl Into<String>) -> ProxyTestResult {
         country: None,
         country_code: None,
         error: Some(msg.into()),
+        udp_supported: None,
     }
 }
 
@@ -134,6 +137,7 @@ async fn test_http_proxy(proxy: &ProxyItem) -> ProxyTestResult {
                 country,
                 country_code,
                 error: None,
+                udp_supported: None,
             }
         }
         Err(e) => fail_result(format!("{e}. Проверьте данные HTTP-прокси.")),
@@ -173,6 +177,76 @@ fn temp_test_config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn build_temp_config(proxy: &ProxyItem, port: u16) -> serde_json::Value {
+    serde_json::json!({
+        "log": { "level": "error" },
+        "inbounds": [{
+            "type": "mixed",
+            "tag": "test-in",
+            "listen": "127.0.0.1",
+            "listen_port": port
+        }],
+        "outbounds": [
+            sweek_core::build_proxy_outbound(proxy),
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "final": "proxy"
+        }
+    })
+}
+
+/// Asks a SOCKS5 server for `UDP ASSOCIATE` (RFC 1928, password auth per RFC 1929).
+/// `Some(true)`: granted, `Some(false)`: refused, `None`: could not tell.
+/// A granted request does not prove that datagrams actually get through.
+fn probe_socks5_udp(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    budget: Duration,
+) -> Option<bool> {
+    let deadline = Instant::now() + budget;
+    let remaining = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+    };
+    let mut stream = (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|addr| TcpStream::connect_timeout(&addr, remaining()?).ok())?;
+    let mut exchange = |request: &[u8]| -> Option<[u8; 2]> {
+        let left = remaining()?;
+        stream.set_write_timeout(Some(left)).ok()?;
+        stream.set_read_timeout(Some(left)).ok()?;
+        stream.write_all(request).ok()?;
+        let mut reply = [0u8; 2];
+        stream.read_exact(&mut reply).ok()?;
+        Some(reply)
+    };
+
+    let has_auth = !username.is_empty();
+    let greeting: &[u8] = if has_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] };
+    match exchange(greeting)? {
+        [5, 0] => {}
+        [5, 2] if has_auth => {
+            let mut auth = vec![1, u8::try_from(username.len()).ok()?];
+            auth.extend_from_slice(username.as_bytes());
+            auth.push(u8::try_from(password.len()).ok()?);
+            auth.extend_from_slice(password.as_bytes());
+            if exchange(&auth)?[1] != 0 {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+
+    // CMD 3 = UDP ASSOCIATE; 0.0.0.0:0 because the client address is not known in advance.
+    let [version, status] = exchange(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    (version == 5).then_some(status == 0)
+}
+
 /// Spawns a short-lived local sing-box instance on an ephemeral port to test VLESS/VMess/Trojan/SS.
 async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> ProxyTestResult {
     let bin = match sweek_core::resolve_singbox_binary(app) {
@@ -188,23 +262,7 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
         Err(e) => return fail_result(e),
     };
 
-    let outbound = sweek_core::build_proxy_outbound(proxy);
-    let cfg = serde_json::json!({
-        "log": { "level": "error" },
-        "inbounds": [{
-            "type": "mixed",
-            "tag": "test-in",
-            "listen": "127.0.0.1",
-            "listen_port": port
-        }],
-        "outbounds": [
-            outbound,
-            { "type": "direct", "tag": "direct" }
-        ],
-        "route": {
-            "final": "proxy"
-        }
-    });
+    let cfg = build_temp_config(proxy, port);
 
     let cfg_path = cfg_dir.join(format!(
         "sweek-test-{}-{port}.json",
@@ -308,6 +366,7 @@ async fn test_via_temp_singbox(app: &tauri::AppHandle, proxy: &ProxyItem) -> Pro
                         country,
                         country_code,
                         error: None,
+                        udp_supported: None,
                     }
                 }
                 Err(e) => fail_result(format!("{e}. Проверьте параметры подключения.")),
@@ -435,7 +494,7 @@ pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
         .get(parsed)
         .send()
         .await
-        .map_err(|e| format!("Не удалось загрузить подписку: {e}"))?;
+        .map_err(|e| format!("Не удалось загрузить подписку: {}", e.without_url()))?;
 
     if !resp.status().is_success() {
         return Err(format!("Сервер подписки вернул HTTP {}", resp.status()));
@@ -451,7 +510,7 @@ pub async fn fetch_subscription_text(url: &str) -> Result<String, String> {
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| format!("Ошибка чтения ответа подписки: {e}"))?
+        .map_err(|e| format!("Ошибка чтения ответа подписки: {}", e.without_url()))?
     {
         if body.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
             return Err("Ответ подписки превышает лимит 10 МБ".to_string());
@@ -472,10 +531,23 @@ pub async fn test_socks5_proxy(proxy: &ProxyItem) -> ProxyTestResult {
         Err(e) => return fail_result(e),
     };
 
+    let host = sweek_core::wire_host(&proxy.host);
+    let port = proxy.port;
+    let username = proxy.username.clone().unwrap_or_default();
+    let password = proxy.password.clone().unwrap_or_default();
+    let udp_probe = tokio::task::spawn_blocking(move || {
+        probe_socks5_udp(&host, port, &username, &password, UDP_PROBE_TIMEOUT)
+    });
+
     match measure_real_ping(&client).await {
         Ok(ping_ms) => {
             let speed_mbps = measure_download_speed_mbps(&client).await;
             let (exit_ip, country, country_code) = fetch_exit_ip_info(&client).await;
+            let udp_supported = tokio::time::timeout(UDP_PROBE_TIMEOUT, udp_probe)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
 
             ProxyTestResult {
                 ok: true,
@@ -485,6 +557,7 @@ pub async fn test_socks5_proxy(proxy: &ProxyItem) -> ProxyTestResult {
                 country,
                 country_code,
                 error: None,
+                udp_supported,
             }
         }
         Err(e) => fail_result(format!(
@@ -520,6 +593,7 @@ pub async fn check_direct_ip() -> ProxyTestResult {
         country,
         country_code,
         error: None,
+        udp_supported: None,
     }
 }
 
@@ -761,5 +835,140 @@ mod tests {
             build_socks5_url(&proxy, "socks5h"),
             "socks5h://u%40ser:p%3Aa%2Fs%3F@[2001:db8::1]:1080"
         );
+    }
+
+    /// One-connection SOCKS5 server: answers each client message with the next reply.
+    fn fake_socks5(replies: Vec<Vec<u8>>) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 600];
+            for reply in replies {
+                if !matches!(stream.read(&mut buf), Ok(n) if n > 0) {
+                    return;
+                }
+                let _ = stream.write_all(&reply);
+            }
+            // Stay open (silent) until the client gives up.
+            let _ = stream.read(&mut buf);
+        });
+        port
+    }
+
+    #[test]
+    fn detects_socks5_udp_associate_support() {
+        let probe = |replies: Vec<Vec<u8>>, user: &str| {
+            let port = fake_socks5(replies);
+            probe_socks5_udp("127.0.0.1", port, user, "pw", Duration::from_millis(500))
+        };
+        let granted = vec![5, 0, 0, 1, 127, 0, 0, 1, 4, 56];
+        assert_eq!(probe(vec![vec![5, 0], granted.clone()], ""), Some(true));
+        assert_eq!(probe(vec![vec![5, 2], vec![1, 0], granted], "u"), Some(true));
+        // 0x07 = command not supported.
+        assert_eq!(probe(vec![vec![5, 0], vec![5, 7]], ""), Some(false));
+        assert_eq!(probe(vec![vec![5, 2], vec![1, 1]], "u"), None);
+        assert_eq!(probe(vec![vec![5, 0]], ""), None);
+    }
+
+    /// Runs the real bundled core on every temp config, so that fatal startup or dial errors
+    /// of the current sing-box version fail the test. Skipped when the binary is absent.
+    #[test]
+    fn temp_configs_run_on_bundled_singbox() {
+        let name = if cfg!(target_os = "windows") {
+            "sing-box-x86_64-pc-windows-msvc.exe"
+        } else if cfg!(target_os = "macos") {
+            "sing-box-aarch64-apple-darwin"
+        } else {
+            "sing-box-x86_64-unknown-linux-gnu"
+        };
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name);
+        if !bin.is_file() {
+            eprintln!("skipped: {} not found", bin.display());
+            return;
+        }
+
+        let base = |protocol: &str| ProxyItem {
+            protocol: protocol.to_string(),
+            host: "198.51.100.10".to_string(),
+            port: 443,
+            uuid: Some("11111111-1111-1111-1111-111111111111".to_string()),
+            password: Some("secret".to_string()),
+            security: Some("tls".to_string()),
+            sni: Some("www.microsoft.com".to_string()),
+            ..Default::default()
+        };
+        let transport = |protocol: &str, kind: &str| ProxyItem {
+            transport: Some(kind.to_string()),
+            path: Some("/path".to_string()),
+            ..base(protocol)
+        };
+        let cases = [
+            ("vless-reality", ProxyItem {
+                security: Some("reality".to_string()),
+                public_key: Some("a".repeat(43)),
+                short_id: Some("01234567".to_string()),
+                flow: Some("xtls-rprx-vision".to_string()),
+                ..base("vless")
+            }),
+            ("vless-ws", transport("vless", "ws")),
+            ("vless-grpc", transport("vless", "grpc")),
+            ("vmess-ws", transport("vmess", "ws")),
+            ("trojan", base("trojan")),
+            ("shadowsocks", ProxyItem {
+                security: None,
+                method: Some("aes-256-gcm".to_string()),
+                ..base("shadowsocks")
+            }),
+            // A domain server goes through sing-box's resolver path, unlike an IP.
+            ("trojan-domain", ProxyItem {
+                host: "proxy.invalid".to_string(),
+                ..base("trojan")
+            }),
+        ];
+
+        for (label, proxy) in cases {
+            let port = sweek_core::pick_free_port().expect("free port");
+            let cfg_path = std::env::temp_dir()
+                .join(format!("sweek-temp-{}-{label}.json", std::process::id()));
+            std::fs::write(&cfg_path, build_temp_config(&proxy, port).to_string())
+                .expect("write config");
+            let child = Command::new(&bin)
+                .args(["run", "-c"])
+                .arg(&cfg_path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn sing-box");
+            let mut guard = TempSingboxGuard {
+                child: Some(child),
+                cfg_path,
+            };
+
+            let stream = (0..40).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                TcpStream::connect(("127.0.0.1", port)).ok()
+            });
+            // Send one CONNECT so the outbound is really dialled, not only parsed.
+            let ready = stream.is_some();
+            if let Some(mut stream) = stream {
+                let _ = stream.write_all(&[5, 1, 0]);
+                let _ = stream.read(&mut [0u8; 2]);
+                let _ = stream.write_all(&[5, 1, 0, 1, 203, 0, 113, 1, 1, 187]);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+
+            let mut child = guard.child.take().expect("child");
+            let alive = child.try_wait().expect("try_wait").is_none();
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("output");
+            assert!(
+                ready && alive,
+                "sing-box failed for {label}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

@@ -1,0 +1,90 @@
+name: CI (Lint, Tests & Security)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (tsc, parser tests, build, audit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run test:parser
+      - run: npm run build
+      - run: npm audit --audit-level=high
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Fetch sing-box sidecar (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/fetch-sing-box.py
+
+      - name: Fetch sing-box sidecar (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/fetch-sing-box.py
+
+      - name: Fetch sing-box sidecar (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/fetch-sing-box.py --macos
+
+      - name: Build frontend dist for Tauri checks
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run cargo clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  security-audit:
+    name: Rust Dependency Audit (cargo-audit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          cargo-lock-path: src-tauri/Cargo.lock

@@ -183,7 +183,12 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
 
     return [
       {
-        ...(sameEndpoint ? initial : {}),
+        // Fields without a form control (ALPN, insecure) survive credential/endpoint edits.
+        ...(sameEndpoint
+          ? initial
+          : initial?.protocol === protocol
+            ? { alpn: initial.alpn, insecure: initial.insecure }
+            : {}),
         id: initial?.id ?? (crypto.randomUUID?.() || `px-${Date.now()}`),
         name: name.trim() || `${cleanHost}:${portNum}`,
         protocol,
@@ -209,10 +214,17 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
             ? security
             : undefined,
         sni: security !== "none" ? nextSni : undefined,
-        fingerprint: security !== "none" ? nextFp : undefined,
+        fingerprint:
+          security !== "none" ? (protocol === "http" ? initial?.fingerprint : nextFp) : undefined,
         flow: protocol === "vless" ? nextFlow : undefined,
-        publicKey: protocol === "vless" && security === "reality" ? nextPbk : undefined,
-        shortId: protocol === "vless" && security === "reality" ? nextSid : undefined,
+        publicKey:
+          (protocol === "vless" || protocol === "trojan") && security === "reality"
+            ? nextPbk
+            : undefined,
+        shortId:
+          (protocol === "vless" || protocol === "trojan") && security === "reality"
+            ? nextSid
+            : undefined,
         transport:
           protocol === "vless" || protocol === "vmess" || protocol === "trojan"
             ? transport
@@ -267,6 +279,10 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
 
   const handleProtocolChange = (next: ProxyProtocol) => {
     setProtocol(next);
+    // Reality is only offered for VLESS / Trojan: don't keep it as a hidden value elsewhere.
+    if (security === "reality" && next !== "vless" && next !== "trojan") {
+      setSecurity("tls");
+    }
     if (!initial) {
       if (next === "socks5") {
         setPort("1080");
@@ -509,6 +525,19 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                     </div>
                   )}
 
+                  {protocol === "http" && (
+                    <div className="flex items-center justify-between gap-3 px-1">
+                      <span className="text-[12.5px] font-semibold text-[var(--text-secondary)]">
+                        Защита
+                      </span>
+                      <GlassDropdown
+                        value={security}
+                        options={SECURITY_OPTIONS.filter((o) => o.value !== "reality")}
+                        onChange={setSecurity}
+                      />
+                    </div>
+                  )}
+
                   {(protocol === "vless" || protocol === "vmess") && (
                     <div>
                       <label className="block text-[11.5px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
@@ -607,7 +636,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                           <GlassDropdown
                             value={security}
                             options={
-                              protocol === "vless"
+                              protocol === "vless" || protocol === "trojan"
                                 ? SECURITY_OPTIONS
                                 : SECURITY_OPTIONS.filter((o) => o.value !== "reality")
                             }
@@ -655,7 +684,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                         </div>
                       )}
 
-                      {protocol === "vless" && security === "reality" && (
+                      {(protocol === "vless" || protocol === "trojan") && security === "reality" && (
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
@@ -671,9 +700,13 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                           </div>
                           <div>
                             <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1 ml-2">
-                              Short ID (sid) / Flow
+                              {protocol === "vless" ? "Short ID (sid) / Flow" : "Short ID (sid)"}
                             </label>
-                            <div className="grid grid-cols-2 gap-1.5">
+                            <div
+                              className={`grid gap-1.5 ${
+                                protocol === "vless" ? "grid-cols-2" : "grid-cols-1"
+                              }`}
+                            >
                               <input
                                 type="text"
                                 value={shortId}
@@ -681,13 +714,15 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                                 placeholder="sid"
                                 className="shlak-input w-full h-[38px] rounded-full px-3 text-[12px] font-mono"
                               />
-                              <input
-                                type="text"
-                                value={flow}
-                                onChange={(e) => setFlow(e.target.value)}
-                                placeholder="vision"
-                                className="shlak-input w-full h-[38px] rounded-full px-3 text-[12px] font-mono"
-                              />
+                              {protocol === "vless" && (
+                                <input
+                                  type="text"
+                                  value={flow}
+                                  onChange={(e) => setFlow(e.target.value)}
+                                  placeholder="vision"
+                                  className="shlak-input w-full h-[38px] rounded-full px-3 text-[12px] font-mono"
+                                />
+                              )}
                             </div>
                           </div>
                         </div>

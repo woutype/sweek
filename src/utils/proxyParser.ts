@@ -42,6 +42,17 @@ function decodeBase64Safe(input: string): string | null {
   }
 }
 
+/** `new URL()` percent-encodes non-ASCII hosts of custom schemes; convert those to punycode. */
+function uriHost(hostname: string): string {
+  const host = stripIpv6Brackets(hostname.toLowerCase());
+  if (!host.includes("%")) return host;
+  try {
+    return new URL(`http://${decodeURIComponentSafe(host)}`).hostname;
+  } catch {
+    return "";
+  }
+}
+
 function parsePortStrict(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
@@ -151,7 +162,7 @@ function parseVlessUri(line: string, fallbackName?: string): Omit<ProxyItem, "id
   try {
     const normalized = line.replace(/^vless:\/\//i, "sweek://");
     const url = new URL(normalized);
-    const host = stripIpv6Brackets(url.hostname.toLowerCase());
+    const host = uriHost(url.hostname);
     const port = url.port !== "" ? parsePortStrict(url.port) : 443;
     const uuid = decodeURIComponentSafe(url.username || "").trim();
     if (!host || !uuid || port === null) return null;
@@ -244,7 +255,7 @@ function parseTrojanUri(line: string, fallbackName?: string): Omit<ProxyItem, "i
   try {
     const normalized = line.replace(/^trojan:\/\//i, "sweek://");
     const url = new URL(normalized);
-    const host = stripIpv6Brackets(url.hostname.toLowerCase());
+    const host = uriHost(url.hostname);
     const port = url.port !== "" ? parsePortStrict(url.port) : 443;
     const rawUser = decodeURIComponentSafe(url.username || "");
     const rawPass = decodeURIComponentSafe(url.password || "");
@@ -253,7 +264,7 @@ function parseTrojanUri(line: string, fallbackName?: string): Omit<ProxyItem, "i
 
     const q = parseQueryRaw(url.search);
     const hashName = url.hash ? decodeURIComponentSafe(url.hash.slice(1)).trim() : "";
-    const security = normalizeSecurity(q.get("security"), "tls");
+    const security = normalizeSecurity(q.get("security"), q.get("pbk") ? "reality" : "tls");
     const transport = normalizeTransport(q.get("type"));
     const path =
       transport === "grpc"
@@ -269,6 +280,8 @@ function parseTrojanUri(line: string, fallbackName?: string): Omit<ProxyItem, "i
       security,
       sni: q.get("sni") || q.get("peer") || undefined,
       fingerprint: q.get("fp") || undefined,
+      publicKey: q.get("pbk") || undefined,
+      shortId: q.get("sid") || undefined,
       transport,
       path,
       hostHeader: q.get("host") || undefined,
@@ -385,7 +398,7 @@ export function parseSingleProxy(
       const protocol: ProxyProtocol = isHttp ? "http" : "socks5";
       const normalized = line.replace(/^(socks5?h?|https?):\/\//i, "sweek://");
       const url = new URL(normalized);
-      const host = stripIpv6Brackets(url.hostname.toLowerCase());
+      const host = uriHost(url.hostname);
       const port =
         url.port !== ""
           ? parsePortStrict(url.port)
@@ -396,8 +409,17 @@ export function parseSingleProxy(
               : null;
       if (!host || port === null) return null;
 
-      const username = url.username ? decodeURIComponentSafe(url.username) : undefined;
-      const password = url.password ? decodeURIComponentSafe(url.password) : undefined;
+      let username = url.username ? decodeURIComponentSafe(url.username) : undefined;
+      let password = url.password ? decodeURIComponentSafe(url.password) : undefined;
+      // v2rayN exports `socks://BASE64(user:pass)@host:port`.
+      if (/^socks:\/\//i.test(line) && username && password === undefined) {
+        const decoded = decodeBase64Safe(username);
+        const pair = decoded ? /^([\x21-\x39\x3b-\x7e]+):([\x20-\x7e]+)$/.exec(decoded) : null;
+        if (pair) {
+          username = pair[1];
+          password = pair[2];
+        }
+      }
       const hashName = url.hash ? decodeURIComponentSafe(url.hash.slice(1)).trim() : "";
       const name = fallbackName?.trim() || hashName || `${host}:${port}`;
 
@@ -418,7 +440,11 @@ export function parseSingleProxy(
   // Extract optional #Name suffix from non-URI formats too
   let body = line;
   let tagName = "";
-  const hashIdx = line.indexOf("#");
+  // `#` before the last `@` belongs to the password when a real endpoint follows that `@`.
+  const lastAt = line.lastIndexOf("@");
+  const tagSearchFrom =
+    lastAt > 0 && parseHostPort(line.slice(lastAt + 1).split("#")[0]) ? lastAt : 0;
+  const hashIdx = line.indexOf("#", tagSearchFrom);
   if (hashIdx > 0) {
     body = line.slice(0, hashIdx).trim();
     tagName = decodeURIComponentSafe(line.slice(hashIdx + 1)).trim();
@@ -571,7 +597,7 @@ export function parseRuleEntries(raw: string): string[] {
     }
 
     item = item.toLowerCase().trim().replace(/\.+$/, "");
-    if (item && item !== "*." && !cleaned.includes(item)) {
+    if (item && item !== "*" && item !== "*." && !cleaned.includes(item)) {
       cleaned.push(item);
     }
   }

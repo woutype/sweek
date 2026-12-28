@@ -270,6 +270,19 @@ export function Proxies({
                         {proxy.speedMbps.toFixed(1)} МБ/с
                       </span>
                     )}
+                    {proxy.udpSupported != null && !proxy.lastError && (
+                      <span
+                        style={{ backgroundColor: "var(--bg-control)" }}
+                        title={
+                          proxy.udpSupported
+                            ? "Сервер принял UDP ASSOCIATE"
+                            : "Сервер отклонил UDP ASSOCIATE: UDP и QUIC через него не пройдут"
+                        }
+                        className="text-[10.5px] px-2 py-0.5 rounded-full text-[var(--text-secondary)] shrink-0 animate-chip-pop"
+                      >
+                        {proxy.udpSupported ? "UDP" : "no UDP"}
+                      </span>
+                    )}
                     {proxy.country && (
                       <span
                         style={{ backgroundColor: "var(--bg-control)" }}

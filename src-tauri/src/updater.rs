@@ -364,6 +364,22 @@ fn emit_update_progress(app: &AppHandle, stage: &str, percent: u8, message: impl
     );
 }
 
+/// Fail closed: nothing is installed unless it was checked and has a published SHA-256.
+fn verified_sha256(
+    checked: Option<&CheckedRelease>,
+    download_url: &str,
+    safe_name: &str,
+) -> Result<String, String> {
+    let checked = checked.ok_or_else(|| "Сначала проверьте наличие обновлений".to_string())?;
+    if checked.download_url != download_url.trim() || checked.asset_name != safe_name {
+        return Err("Параметры обновления не совпадают с проверенным релизом".to_string());
+    }
+    checked
+        .expected_sha256
+        .clone()
+        .ok_or_else(|| "Не удалось получить SHA-256 релиза — установка отменена".to_string())
+}
+
 /// Downloads the selected release artifact with live progress events and stages it for restart.
 pub async fn download_and_install_update(
     app: &AppHandle,
@@ -374,21 +390,15 @@ pub async fn download_and_install_update(
     validate_release_download_url(download_url)?;
     let safe_name = validate_asset_name(asset_name)?;
 
-    let expected_sha256 = if let Some(checked_state) = app.try_state::<CheckedUpdateState>() {
+    let expected_sha256 = {
+        let checked_state = app
+            .try_state::<CheckedUpdateState>()
+            .ok_or_else(|| "Внутренняя ошибка состояния обновления".to_string())?;
         let guard = checked_state
             .0
             .lock()
             .map_err(|_| "Внутренняя ошибка состояния обновления".to_string())?;
-        if let Some(ref checked) = *guard {
-            if checked.download_url != download_url.trim() || checked.asset_name != safe_name {
-                return Err("Параметры обновления не совпадают с проверенным релизом".to_string());
-            }
-            checked.expected_sha256.clone()
-        } else {
-            None
-        }
-    } else {
-        None
+        verified_sha256(guard.as_ref(), download_url, &safe_name)?
     };
 
     logs.push(format!("[Updater] Скачивание обновления {safe_name}..."));
@@ -505,20 +515,17 @@ pub async fn download_and_install_update(
     }
     drop(writer);
 
-    if let Some(expected_hex) = expected_sha256 {
-        let digest = hasher.finalize();
-        let mut actual_hex = String::with_capacity(64);
-        for b in digest {
-            actual_hex.push_str(&format!("{b:02x}"));
-        }
-        if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
-            let _ = fs::remove_file(&part_path);
-            let msg = "Контрольная сумма SHA-256 обновления не совпала".to_string();
-            emit_update_progress(app, "error", 0, msg.clone());
-            return Err(msg);
-        }
-        logs.push("[Updater] Контрольная сумма SHA-256 подтверждена".to_string());
+    let mut actual_hex = String::with_capacity(64);
+    for b in hasher.finalize() {
+        actual_hex.push_str(&format!("{b:02x}"));
     }
+    if !actual_hex.eq_ignore_ascii_case(&expected_sha256) {
+        let _ = fs::remove_file(&part_path);
+        let msg = "Контрольная сумма SHA-256 обновления не совпала".to_string();
+        emit_update_progress(app, "error", 0, msg.clone());
+        return Err(msg);
+    }
+    logs.push("[Updater] Контрольная сумма SHA-256 подтверждена".to_string());
 
     fs::rename(&part_path, &file_path).map_err(|e| {
         let _ = fs::remove_file(&part_path);
@@ -563,7 +570,16 @@ pub fn apply_pending_update(app: &AppHandle, logs: &LogState) -> Result<(), Stri
         cm.stop(Some(logs));
     }
 
-    apply_update_and_relaunch(&file_path, &safe_name)?;
+    if let Err(e) = apply_update_and_relaunch(&file_path, &safe_name) {
+        // Keep the download for a retry and tell the UI that the core is now stopped.
+        if let Some(pending) = app.try_state::<PendingUpdateState>() {
+            if let Ok(mut guard) = pending.0.lock() {
+                *guard = Some((file_path, safe_name));
+            }
+        }
+        let _ = app.emit("core-stopped", ());
+        return Err(e);
+    }
     app.exit(0);
     Ok(())
 }
@@ -596,7 +612,8 @@ while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
-mv -f "$src" "$dst" && chmod +x "$dst" && nohup "$dst" >/dev/null 2>&1 &
+if mv -f "$src" "$dst"; then chmod +x "$dst"; fi
+nohup "$dst" >/dev/null 2>&1 &
 "#;
                 Command::new("sh")
                     .args(["-c", script, "sweek-update", &pid_str])
@@ -627,7 +644,8 @@ while [ "$i" -lt 50 ] && kill -0 "$old_pid" 2>/dev/null; do
   sleep 0.1
   i=$((i + 1))
 done
-pkexec dpkg -i "$deb" && rm -f "$deb" && nohup "$exe" >/dev/null 2>&1 &
+pkexec dpkg -i "$deb" && rm -f "$deb"
+nohup "$exe" >/dev/null 2>&1 &
 "#;
             Command::new("sh")
                 .args(["-c", script, "sweek-deb-update", &pid_str])
@@ -734,11 +752,12 @@ done
 rm -rf "$ext" && mkdir -p "$ext"
 ditto -x -k "$zip" "$ext" || exit 1
 new_app="$(find "$ext" -maxdepth 3 -name 'Sweek.app' -type d | head -n 1)"
-if [ -n "$new_app" ] && [ -w "$(dirname "$dst_app")" ]; then
-  rm -rf "$dst_app" && ditto "$new_app" "$dst_app"
+if [ -n "$new_app" ] && [ -w "$(dirname "$dst_app")" ] && ditto "$new_app" "$dst_app.new"; then
+  rm -rf "$dst_app" && mv "$dst_app.new" "$dst_app"
   rm -rf "$ext" "$zip"
   open -n "$dst_app"
 else
+  rm -rf "$dst_app.new"
   open "$zip"
 fi
 "#;
@@ -770,13 +789,14 @@ done
 if [ -w "$(dirname "$dst_app")" ]; then
   mkdir -p "$mnt"
   if hdiutil attach "$dmg" -nobrowse -quiet -mountpoint "$mnt"; then
-    if [ -d "$mnt/Sweek.app" ]; then
-      rm -rf "$dst_app" && ditto "$mnt/Sweek.app" "$dst_app"
+    if [ -d "$mnt/Sweek.app" ] && ditto "$mnt/Sweek.app" "$dst_app.new"; then
+      rm -rf "$dst_app" && mv "$dst_app.new" "$dst_app"
       hdiutil detach "$mnt" -quiet || true
       rm -rf "$mnt" "$dmg"
       open -n "$dst_app"
       exit 0
     fi
+    rm -rf "$dst_app.new"
     hdiutil detach "$mnt" -quiet || true
   fi
 fi
@@ -825,6 +845,23 @@ mod tests {
             "http://github.com/woutype/sweek/releases/download/v0.2.5/a.deb"
         )
         .is_err());
+    }
+
+    #[test]
+    fn refuses_unverified_or_mismatched_updates() {
+        let url = "https://github.com/woutype/sweek/releases/download/v9.9.9/a.deb";
+        let mut release = CheckedRelease {
+            download_url: url.to_string(),
+            asset_name: "a.deb".to_string(),
+            expected_sha256: Some("ab".repeat(32)),
+        };
+        assert!(verified_sha256(None, url, "a.deb").is_err());
+        assert!(verified_sha256(Some(&release), &format!("{url}x"), "a.deb").is_err());
+        assert!(verified_sha256(Some(&release), url, "b.deb").is_err());
+        assert_eq!(verified_sha256(Some(&release), url, "a.deb"), Ok("ab".repeat(32)));
+
+        release.expected_sha256 = None;
+        assert!(verified_sha256(Some(&release), url, "a.deb").is_err());
     }
 
     #[test]

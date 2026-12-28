@@ -60,6 +60,7 @@ export interface ProxyItem {
   exitIp?: string | null;
   country?: string | null;
   countryCode?: string | null;
+  udpSupported?: boolean | null;
   lastError?: string | null;
 }
 
@@ -101,6 +102,7 @@ export interface ProxyTestResult {
   country?: string | null;
   countryCode?: string | null;
   error?: string | null;
+  udpSupported?: boolean | null;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

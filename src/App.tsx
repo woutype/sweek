@@ -5,6 +5,7 @@ import {
   ConnectionState,
   DEFAULT_SETTINGS,
   ProxyItem,
+  ProxyTestResult,
   TabId,
   UpdateProgress,
 } from "./types";
@@ -216,13 +217,21 @@ export function App() {
     return next;
   }, []);
 
+  /** Set when state failed to load: saving would overwrite the user's data with defaults. */
+  const persistBlockedRef = useRef(false);
+
+  const persist = useCallback(async () => {
+    if (persistBlockedRef.current) return;
+    await saveAppData(latestDataRef.current);
+  }, []);
+
   const flushPersistence = useCallback(async () => {
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    await saveAppData(latestDataRef.current);
-  }, []);
+    await persist();
+  }, [persist]);
 
   const showToast = useCallback((text: string, type: ToastType = "error") => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -289,9 +298,9 @@ export function App() {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void saveAppData(latestDataRef.current);
+      void persist();
     }, 300);
-  }, []);
+  }, [persist]);
 
   const triggerShellSettle = () => {
     setIsSettling(true);
@@ -327,6 +336,8 @@ export function App() {
           // ignore
         }
         if (startedAtMs != null) {
+          // The running core already uses this config: don't hot-reload it on hydration.
+          prevSignatureRef.current = computeCoreConfigSignature(hydrated);
           syncLiveStatsConnection("connected", startedAtMs);
           setConnectionState("connected");
         }
@@ -351,6 +362,8 @@ export function App() {
         if (disposed) return;
         console.error("Failed to initialize app state:", err);
         const fallback = sanitizeAppData(null);
+        persistBlockedRef.current = true;
+        showToast(`Не удалось загрузить настройки, изменения не будут сохранены: ${String(err)}`);
         latestDataRef.current = fallback;
         applyDocumentTheme(fallback.settings.theme);
         setData(fallback);
@@ -415,12 +428,12 @@ export function App() {
   useEffect(() => {
     const onBeforeUnload = () => {
       if (loaded) {
-        void saveAppData(latestDataRef.current);
+        void persist();
       }
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [loaded]);
+  }, [loaded, persist]);
 
   // Track window maximize/restore and tray focus restore
   useEffect(() => {
@@ -747,7 +760,10 @@ export function App() {
 
     setConnectionState("connecting");
 
-    const testRes = await testProxyConnection(initialProxy);
+    // A rejected IPC call must not leave the UI stuck in "connecting".
+    const testRes = await testProxyConnection(initialProxy).catch(
+      (err): ProxyTestResult => ({ ok: false, error: String(err) })
+    );
     // User pressed "disconnect" or switched active proxy while test was running.
     if (isCancelled() || latestDataRef.current.activeProxyId !== initialProxy.id) {
       if (!isCancelled()) {
@@ -779,6 +795,7 @@ export function App() {
               exitIp: testRes.exitIp,
               country: testRes.country,
               countryCode: testRes.countryCode,
+              udpSupported: testRes.udpSupported,
               lastError: null,
             }
           : p
@@ -884,7 +901,9 @@ export function App() {
     testingIdsRef.current.add(proxy.id);
     setTestingIds((prev) => ({ ...prev, [proxy.id]: true }));
     try {
-      const res = await testProxyConnection(proxy);
+      const res = await testProxyConnection(proxy).catch(
+        (err): ProxyTestResult => ({ ok: false, error: String(err) })
+      );
       mutateAndPersist((prev) => ({
         ...prev,
         proxies: prev.proxies.map((p) =>
@@ -896,6 +915,7 @@ export function App() {
                 exitIp: res.ok ? res.exitIp : p.exitIp,
                 country: res.ok ? res.country : p.country,
                 countryCode: res.ok ? res.countryCode : p.countryCode,
+                udpSupported: res.ok ? res.udpSupported : null,
                 lastError: res.ok ? null : res.error ?? "Нет ответа",
               }
             : p

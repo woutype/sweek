@@ -28,6 +28,7 @@ pub struct ProxyItem {
     pub exit_ip: Option<String>,
     pub country: Option<String>,
     pub country_code: Option<String>,
+    pub udp_supported: Option<bool>,
     pub last_error: Option<String>,
 }
 
@@ -118,4 +119,5 @@ pub struct ProxyTestResult {
     pub country: Option<String>,
     pub country_code: Option<String>,
     pub error: Option<String>,
+    pub udp_supported: Option<bool>,
 }

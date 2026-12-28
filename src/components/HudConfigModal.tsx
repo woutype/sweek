@@ -209,12 +209,21 @@ export function HudConfigModal({
     return `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
   }, [originRect]);
 
+  // Only a hover preview may be dismissed: an unconditional hide would also kill a real
+  // connect/disconnect notification (e.g. when leaving the Settings tab).
+  const previewShownRef = useRef(false);
+  const dropPreview = useCallback(() => {
+    if (!previewShownRef.current) return;
+    previewShownRef.current = false;
+    void hideHudPreview();
+  }, []);
+
   useEffect(() => {
     return () => {
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
-      void hideHudPreview();
+      dropPreview();
     };
-  }, []);
+  }, [dropPreview]);
 
   useEffect(() => {
     if (open) {
@@ -276,7 +285,7 @@ export function HudConfigModal({
   const requestClose = useCallback(() => {
     if (phase === "closing") return;
     setHoveredPos(null);
-    void hideHudPreview();
+    dropPreview();
     setCollapsedTransform(computeOriginTransform());
     setPhase("closing");
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
@@ -285,7 +294,7 @@ export function HudConfigModal({
       setRendered(false);
       onClose();
     }, 270);
-  }, [phase, computeOriginTransform, onClose]);
+  }, [phase, computeOriginTransform, onClose, dropPreview]);
 
   useEffect(() => {
     if (!rendered || phase === "closing") return;
@@ -333,6 +342,7 @@ export function HudConfigModal({
 
   const handleHoverPos = (pos: HudPosition) => {
     setHoveredPos(pos);
+    previewShownRef.current = true;
     void showHudNotification({
       connected: true,
       title: "Подключён",
@@ -349,11 +359,13 @@ export function HudConfigModal({
 
   const handleLeaveGrid = () => {
     setHoveredPos(null);
-    void hideHudPreview();
+    dropPreview();
   };
 
   const handleTest = () => {
     setHoveredPos(null);
+    // The test notification auto-hides on its own.
+    previewShownRef.current = false;
     void showHudNotification({
       connected: true,
       title: "Подключён",

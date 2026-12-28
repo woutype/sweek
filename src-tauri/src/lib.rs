@@ -49,6 +49,12 @@ impl LogState {
     }
 }
 
+impl Default for LogState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct TrayState {
     toggle_item: MenuItem<Wry>,
     idle_icon: Option<Image<'static>>,
@@ -141,6 +147,12 @@ impl WindowBoundsDebouncer {
         self.scheduled
             .store(false, std::sync::atomic::Ordering::Release);
         storage::save_window_bounds(bounds);
+    }
+}
+
+impl Default for WindowBoundsDebouncer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -477,7 +489,12 @@ async fn set_compact_window(
 
 #[tauri::command]
 async fn fetch_subscription(url: String, logs: State<'_, LogState>) -> Result<String, String> {
-    logs.push(format!("[Sub] Загрузка подписки: {url}"));
+    // The URL carries the subscription token in its path/query: log the host only.
+    let host = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "?".to_string());
+    logs.push(format!("[Sub] Загрузка подписки с {host}"));
     proxy_test::fetch_subscription_text(&url).await
 }
 
@@ -622,7 +639,7 @@ fn create_desktop_shortcut(logs: State<LogState>) -> Result<String, String> {
 
         let msg = format!("Ярлык создан: {}", desktop_file.display());
         logs.push(format!("[Shortcut] {msg}"));
-        return Ok(msg);
+        Ok(msg)
     }
 
     #[cfg(target_os = "windows")]
@@ -1190,6 +1207,9 @@ pub fn run() {
                 }
             }
 
+            // Undo a system proxy left behind by a crash or power loss.
+            sysproxy::recover_stale_system_proxy();
+
             // Restore saved window size, position, and maximized state
             restore_window_bounds(app.handle());
 
@@ -1287,6 +1307,14 @@ pub fn run() {
                                 keep_alive.0.store(true, std::sync::atomic::Ordering::Release);
                             }
                             let _ = ww.hide();
+                        } else {
+                            // The hidden HUD window would otherwise keep the process
+                            // (and sing-box with the system proxy) alive.
+                            let app = window.app_handle();
+                            if let Some(cm) = app.try_state::<CoreManager>() {
+                                cm.stop(app.try_state::<LogState>().as_deref());
+                            }
+                            app.exit(0);
                         }
                     }
                 }
