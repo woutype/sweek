@@ -105,6 +105,18 @@ export interface ProxyTestResult {
   udpSupported?: boolean | null;
 }
 
+export interface LeakCheckReport {
+  ipv4Ok: boolean;
+  ipv4?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  latencyMs?: number | null;
+  ipv4Error?: string | null;
+  ipv6Leaked: boolean;
+  ipv6Addr?: string | null;
+  systemDoh: string[];
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
   captureMode: "tun",
   routingMode: "rule",

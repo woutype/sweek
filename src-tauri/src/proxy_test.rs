@@ -650,6 +650,98 @@ pub async fn check_direct_ip() -> ProxyTestResult {
     }
 }
 
+/// Checks if an IPv6-only endpoint is reachable (returns `Some(ip)` if IPv6 leaks).
+async fn check_ipv6_leak() -> Option<String> {
+    #[derive(Deserialize)]
+    struct IpifyResp {
+        ip: String,
+    }
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .connect_timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api6.ipify.org?format=json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let data = resp.json::<IpifyResp>().await.ok()?;
+    let ip = data.ip.trim();
+    ip.parse::<std::net::Ipv6Addr>().ok().map(|v| v.to_string())
+}
+
+/// Extracts custom DoH URLs (e.g. `DoH: https://xbox-dns.ru/dns-query`) from `ipconfig /all`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_windows_doh_lines(output: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let rest = if let Some(after) = trimmed.strip_prefix("DoH:") {
+            after.trim()
+        } else if let Some(idx) = trimmed.find("https://") {
+            if trimmed.to_ascii_lowercase().contains("doh") {
+                trimmed[idx..].trim()
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        let url = rest.split_whitespace().next().unwrap_or("").trim();
+        if url.starts_with("https://") && !urls.iter().any(|u| u.eq_ignore_ascii_case(url)) {
+            urls.push(url.to_string());
+        }
+    }
+    urls
+}
+
+fn detect_system_doh() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let out = Command::new("ipconfig")
+            .arg("/all")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                parse_windows_doh_lines(&text)
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Runs IPv4 exit check, IPv6 reachability check, and Windows system DoH detection.
+pub async fn run_leak_check() -> crate::models::LeakCheckReport {
+    let (ipv4_res, ipv6_addr) = tokio::join!(check_direct_ip(), check_ipv6_leak());
+    let system_doh = tokio::task::spawn_blocking(detect_system_doh)
+        .await
+        .unwrap_or_default();
+
+    crate::models::LeakCheckReport {
+        ipv4_ok: ipv4_res.ok,
+        ipv4: ipv4_res.exit_ip,
+        country: ipv4_res.country,
+        country_code: ipv4_res.country_code,
+        latency_ms: ipv4_res.latency_ms,
+        ipv4_error: ipv4_res.error,
+        ipv6_leaked: ipv6_addr.is_some(),
+        ipv6_addr,
+        system_doh,
+    }
+}
+
 async fn measure_real_ping(client: &reqwest::Client) -> Result<u64, String> {
     let endpoints = [
         "https://www.gstatic.com/generate_204",
@@ -1038,5 +1130,24 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    #[test]
+    fn parses_windows_doh_urls_from_ipconfig() {
+        let sample = "\
+   DNS-серверы . . . . . . . . . : 111.88.96.50\n\
+                                     DoH: https://xbox-dns.ru/dns-query\n\
+                                     DoH: https://xbox-dns.ru/dns-query\n\
+                                     DoH: https://dns.google/dns-query (active)\n\
+   Default Gateway . . . . . . . : 192.168.1.1\n";
+        let found = parse_windows_doh_lines(sample);
+        assert_eq!(
+            found,
+            vec![
+                "https://xbox-dns.ru/dns-query".to_string(),
+                "https://dns.google/dns-query".to_string(),
+            ]
+        );
+        assert!(parse_windows_doh_lines("DNS Servers: 1.1.1.1\n").is_empty());
     }
 }

@@ -124,3 +124,17 @@ pub struct ProxyTestResult {
     pub error: Option<String>,
     pub udp_supported: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeakCheckReport {
+    pub ipv4_ok: bool,
+    pub ipv4: Option<String>,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub ipv4_error: Option<String>,
+    pub ipv6_leaked: bool,
+    pub ipv6_addr: Option<String>,
+    pub system_doh: Vec<String>,
+}

@@ -192,9 +192,8 @@ export function Proxies({
                   ...(isActive
                     ? {
                         backgroundColor: "var(--accent-soft)",
-                        boxShadow: "inset 0 0 0 1.5px var(--border-accent)",
-                        borderTop: "2px solid var(--border-accent)",
-                        borderBottom: "2px solid transparent",
+                        boxShadow:
+                          "inset 0 2px 0 rgba(167, 139, 250, 0.36), 0 10px 28px rgba(139, 92, 246, 0.16)",
                       }
                     : {}),
                 }}

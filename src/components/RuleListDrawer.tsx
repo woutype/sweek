@@ -247,7 +247,7 @@ export function RuleListDrawer({
             )}
           </div>
 
-          <div className="overflow-y-auto pr-1 pt-0.5 pb-2 max-h-[160px] shrink-0">
+          <div className="overflow-y-auto pr-1 pt-0.5 pb-2 max-h-[144px] min-h-0 shrink-0">
             {items.length === 0 ? (
               <div
                 style={{
@@ -322,7 +322,7 @@ export function RuleListDrawer({
                 className="shlak-input w-full h-[36px] rounded-full px-3.5 text-[12.5px] shrink-0"
               />
 
-              <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-1">
+              <div className="flex-1 min-h-[112px] overflow-y-auto pr-1 pb-1">
                 {loadingProcs && processes.length === 0 ? (
                   <div className="py-6 text-center text-[12.5px] text-[var(--text-secondary)]">
                     Сканирование процессов...

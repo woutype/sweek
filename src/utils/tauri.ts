@@ -7,6 +7,7 @@ import {
   ConnectionEntry,
   ConnectionState,
   DEFAULT_SETTINGS,
+  LeakCheckReport,
   ProxyItem,
   ProxyTestResult,
   UpdateProgress,
@@ -152,6 +153,31 @@ export async function checkCurrentIp(): Promise<ProxyTestResult> {
     country: "Browser Preview",
     countryCode: "XX",
   };
+}
+
+export async function runLeakCheck(): Promise<LeakCheckReport> {
+  if (isTauriEnv()) {
+    return await invoke<LeakCheckReport>("run_leak_check");
+  }
+  await new Promise((r) => setTimeout(r, 500));
+  return {
+    ipv4Ok: true,
+    ipv4: "187.15.62.229",
+    country: "Poland",
+    countryCode: "PL",
+    latencyMs: 42,
+    ipv6Leaked: false,
+    ipv6Addr: null,
+    systemDoh: [],
+  };
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("open_external_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export async function fetchLogs(): Promise<string[]> {

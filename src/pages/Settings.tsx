@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatedModal } from "../components/AnimatedModal";
 import { HUD_POSITIONS, HudConfigModal } from "../components/HudConfigModal";
+import { LeakTestModal } from "../components/LeakTestModal";
 import { CloseIcon, LogsIcon, RadarIcon, SpinnerIcon } from "../components/Icons";
 import { GlassDropdown } from "../components/GlassDropdown";
-import { AppSettings, DnsServer, ThemeMode, UpdateProgress } from "../types";
+import { AppSettings, DnsServer, LeakCheckReport, ThemeMode, UpdateProgress } from "../types";
 import {
-  checkCurrentIp,
   createDesktopShortcut,
   fetchLogs,
+  openExternalUrl,
+  runLeakCheck,
   setGlobalHotkey,
 } from "../utils/tauri";
 
@@ -130,6 +132,9 @@ export function Settings({
   }, [settings.localPort]);
 
   const [checkingLeak, setCheckingLeak] = useState(false);
+  const [leakModalOpen, setLeakModalOpen] = useState(false);
+  const [leakReport, setLeakReport] = useState<LeakCheckReport | null>(null);
+  const [leakError, setLeakError] = useState<string | null>(null);
   const logsScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Global hotkey recorder listener
@@ -204,21 +209,24 @@ export function Settings({
   };
 
   const handleLeakTest = async () => {
+    setLeakModalOpen(true);
     setCheckingLeak(true);
+    setLeakError(null);
     try {
-      const res = await checkCurrentIp();
-      if (res.ok) {
-        onShowToast(
-          `Внешний IP: ${res.exitIp ?? "—"} • ${res.country ?? "—"} (${res.latencyMs ?? 0} ms)`,
-          "success"
-        );
-      } else {
-        onShowToast(`Ошибка проверки: ${res.error ?? "нет сети"}`, "error");
-      }
+      const report = await runLeakCheck();
+      setLeakReport(report);
     } catch (err) {
-      onShowToast(`Ошибка проверки: ${String(err)}`, "error");
+      setLeakError(String(err));
     } finally {
       setCheckingLeak(false);
+    }
+  };
+
+  const handleOpenFullLeakCheck = async () => {
+    try {
+      await openExternalUrl("https://ipleak.net/");
+    } catch (err) {
+      onShowToast(`Не удалось открыть браузер: ${String(err)}`, "error");
     }
   };
 
@@ -555,6 +563,16 @@ export function Settings({
         onChangePosition={(hudPosition) => onUpdateSettings({ hudPosition })}
         onChangeTiming={(patch) => onUpdateSettings(patch)}
         onClose={() => setHudModalOpen(false)}
+      />
+
+      <LeakTestModal
+        open={leakModalOpen}
+        loading={checkingLeak}
+        report={leakReport}
+        error={leakError}
+        onRetry={() => void handleLeakTest()}
+        onOpenFullCheck={() => void handleOpenFullLeakCheck()}
+        onClose={() => setLeakModalOpen(false)}
       />
 
       {/* Logs Modal */}

@@ -344,6 +344,72 @@ async fn check_ip(logs: State<'_, LogState>) -> Result<ProxyTestResult, String> 
 }
 
 #[tauri::command]
+async fn run_leak_check(logs: State<'_, LogState>) -> Result<models::LeakCheckReport, String> {
+    logs.push("[LeakTest] Запуск проверки утечек (IPv4, IPv6, системный DoH)...".to_string());
+    let report = proxy_test::run_leak_check().await;
+    if report.ipv4_ok {
+        logs.push(format!(
+            "[LeakTest] IPv4: {} ({})",
+            report.ipv4.as_deref().unwrap_or("—"),
+            report.country.as_deref().unwrap_or("—")
+        ));
+    }
+    if report.ipv6_leaked {
+        logs.push(format!(
+            "[LeakTest] Обнаружен IPv6: {}",
+            report.ipv6_addr.as_deref().unwrap_or("—")
+        ));
+    }
+    if !report.system_doh.is_empty() {
+        logs.push(format!(
+            "[LeakTest] Найден системный DoH: {}",
+            report.system_doh.join(", ")
+        ));
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    // Strict allowlist so the frontend can only launch approved external pages.
+    let trimmed = url.trim();
+    const ALLOWED: &[&str] = &[
+        "https://ipleak.net/",
+        "https://ipleak.net",
+        "https://github.com/woutype/sweek/releases/latest",
+    ];
+    if !ALLOWED.contains(&trimmed) {
+        return Err("Открытие этой ссылки не разрешено".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть браузер: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть браузер: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть браузер: {e}"))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn get_logs(logs: State<LogState>) -> Vec<String> {
     logs.list()
 }
@@ -1349,6 +1415,8 @@ pub fn run() {
             get_core_status,
             test_proxy,
             check_ip,
+            run_leak_check,
+            open_external_url,
             get_logs,
             append_log,
             check_update,

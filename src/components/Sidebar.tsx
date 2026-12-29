@@ -8,6 +8,7 @@ import {
   ShieldIcon,
 } from "./Icons";
 import { ConnectionState, TabId } from "../types";
+import { openExternalUrl } from "../utils/tauri";
 
 interface SidebarProps {
   activeTab: TabId;
@@ -71,12 +72,20 @@ export function Sidebar({
             expanded ? "opacity-100" : "opacity-0 pointer-events-none"
           }`}
         >
-          <img
-            src="/icon.png"
-            alt="Sweek"
-            draggable={false}
-            className="brand-spring w-7 h-7 rounded-[10px] shrink-0"
-          />
+          <button
+            type="button"
+            onClick={() => void openExternalUrl("https://github.com/woutype/sweek/releases/latest")}
+            title="Открыть актуальную версию на GitHub"
+            aria-label="Открыть актуальную версию на GitHub"
+            className="flex items-center justify-center rounded-[10px] shrink-0 cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95"
+          >
+            <img
+              src="/icon.png"
+              alt="Sweek"
+              draggable={false}
+              className="brand-spring w-7 h-7 rounded-[10px] shrink-0"
+            />
+          </button>
           <span className="font-display font-bold text-[15px] whitespace-nowrap">
             Sweek
           </span>
