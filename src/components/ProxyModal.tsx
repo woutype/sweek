@@ -494,14 +494,15 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
                       rows={4}
                       value={rawInput}
                       onChange={(e) => {
-                      setRawInput(e.target.value);
-                      if (error) setError(null);
-                      if (warning) setWarning(null);
-                    }}
+                        setRawInput(e.target.value);
+                        if (error) setError(null);
+                        if (warning) setWarning(null);
+                      }}
                       placeholder={
-                        "Вставьте любую ссылку или список:\nvless://...  •  vmess://...  •  trojan://...  •  ss://...\n187.15.62.229:64113:user:pass  •  socks5://...\nили https://... (подписка)"
+                        "Вставьте ссылку, прокси или подписку:\nvless://  vmess://  trojan://  ss://  socks5://\nip:port:user:pass  •  https://..."
                       }
-                      className="shlak-input w-full rounded-[24px] px-4 py-3 text-[12.5px] font-mono resize-none"
+                      style={{ scrollbarWidth: "none" }}
+                      className="shlak-input w-full rounded-[24px] px-4 py-3 text-[12.5px] leading-relaxed font-mono resize-none [&::-webkit-scrollbar]:hidden"
                     />
                     {detectedBadge && (
                       <span
