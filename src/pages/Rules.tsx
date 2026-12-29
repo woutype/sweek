@@ -123,6 +123,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
             <button
               type="button"
               onClick={() => setRuleDrawer("whitelist")}
+              style={{ borderRadius: "20px" }}
               className="group pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -153,6 +154,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
             <button
               type="button"
               onClick={() => setRuleDrawer("blacklist")}
+              style={{ borderRadius: "20px" }}
               className="group pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -194,6 +196,7 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
             <button
               type="button"
               onClick={() => setRuleDrawer("apps")}
+              style={{ borderRadius: "20px" }}
               className="group pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3 active:scale-[0.985] cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -221,7 +224,10 @@ export function Rules({ settings, onUpdateSettings, onShowToast }: RulesProps) {
               </div>
             </button>
 
-            <div className="pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3">
+            <div
+              style={{ borderRadius: "20px" }}
+              className="pill-row w-full px-4 py-3.5 flex items-center justify-between gap-3"
+            >
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   style={{ backgroundColor: "var(--warn-soft)" }}

@@ -486,7 +486,7 @@ export function ProxyModal({ open, initial, onClose, onSave }: ProxyModalProps) 
             )}
 
             {/* Animated Form Body */}
-            <div key={mode} className="animate-tab-enter overflow-y-auto pr-0.5 flex-1 min-h-0">
+            <div key={mode} className="animate-tab-enter overflow-y-auto -mx-3 px-3 py-1.5 flex-1 min-h-0">
               {mode === "string" ? (
                 <div className="flex flex-col gap-3">
                   <div className="relative">
